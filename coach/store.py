@@ -26,6 +26,7 @@ class Store:
     def __init__(self, path):
         self.lock = threading.RLock()
         self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.execute("pragma locking_mode=exclusive")      # 보조 파일(-shm)을 쓰지 않는다: 강제로 닫힌 프로그램이 붙잡고 있어도 열린다
         self.db.execute("pragma journal_mode=wal")
         self.db.execute("pragma synchronous=normal")
         self.db.executescript(SCHEMA)
