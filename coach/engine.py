@@ -6,12 +6,14 @@ import time
 
 from . import analyze as A
 from . import laps as L
-from .advise import (CHOSEN, FEEL, FEEL_GROUPS, LABEL, LEVEL, OLD_FEEL, UNIT, Advisor, apply_feel, felt_metrics, race_title, slackness,
+from . import style
+from .advise import (CHOSEN, FEEL, FEEL_GROUPS, LABEL, LEVEL, OLD_FEEL, SHORT, UNIT, Advisor, apply_feel, felt_metrics, race_title, slackness,
                      verdict)
 from .const import KEYS, LIMIT, NAME, PARAMS, RACE_KEYS, SESSIONS, STEP, TEAMS, TRACKS, TYRES, car_key, car_name, fmt
 from .model import IDX, METRICS, NOISE, Model, delta
 from .rx import valid_port
 from .store import Store
+from .version import REPO, VERSION
 
 DEFAULTS = dict(method="split", count=2, bias_quali=0.0, bias_race=-0.3, udp=0, race=False)      # race: 레이스 주행도 받을지
 USUAL = dict(FW=(20, 50), on=(60, 100), off=(30, 100), FS=(20, 41), RS=(10, 41), FA=(1, 12), RA=(1, 20), FRH=(18, 27), RRH=(40, 47), BB=(54, 60),
@@ -64,16 +66,21 @@ class Engine:
                 tr = self.store.trace(r["id"])
                 r["sums"]["brk"] = A.braking(tr["v"], tr["br"]) if tr else None
                 self.store.set_sums(r["id"], r["sums"])
+            if "st" not in r["sums"]:                   # 예전 랩의 운전 습관
+                r["sums"]["st"] = style.measure(self.store.trace(r["id"]))
+                self.store.set_sums(r["id"], r["sums"])
         self.maps = {}
         self.cache = {}
         self.model = Model()
-        self.lev = dict(LEVEL)
         self.ver = 1
         self.live_key = None
         self.live_at = self.info_at = 0.0
         self.plans = {}
         self.rebuild()
         self.plans = self.store.plans()
+        for r in (r for L_ in self.plans.values() for p in L_ for r in p.get("picks", [])):
+            if not r.get("short"):                       # 1.0에서 저장한 추천에는 짧은 말이 없다
+                r["short"] = "이전 값으로 되돌리기" if r.get("back") else SHORT.get(r.get("metric")) or r.get("why", "")
         for k, gs in self.chains.items():
             gs = [g for g in gs if g["n"]]
             if gs and k not in self.plans:
@@ -162,6 +169,7 @@ class Engine:
         trace = dict(step=5, v=[round(x) for x in g["v"]], t=[round(x) for x in g["t"]], th=[round(x, 2) for x in g["th"]],
                      br=[round(x, 2) for x in g["br"]], sr=[round(abs(x), 1) for x in g["sr"]], sf=[round(abs(x), 1) for x in g["sf"]],
                      x=[round(x, 1) for x in g["x"]], z=[round(x, 1) for x in g["z"]])
+        sums["st"] = style.measure(trace)
         row["id"] = self.store.add_lap(row, trace)
         row["hidden"] = 0
         self.rows.append(row)
@@ -221,7 +229,7 @@ class Engine:
         for g in sorted(self.groups.values(), key=lambda g: g["first"]):
             chains.setdefault(g["key"][:3], []).append(g)
         self.chains = chains
-        obs = []
+        obs, self.tests = [], []                       # tests: 무엇을 바꿨더니 어떻게 됐는지(분석 자료용)
         for (t, car, p), gs in chains.items():
             gs = [g for g in gs if g["n"]]
             for a, b in zip(gs, gs[1:]):
@@ -237,19 +245,24 @@ class Engine:
                 dy = {k: b["m"][k] - a["m"][k] for k in METRICS if k in a["m"] and k in b["m"]}
                 dy["lap"] = b["pace"] - a["pace"]
                 obs.append((car, x, dy, sc))
+                self.tests.append((t, car, p, x, dy, a, b))
         self.model.reset(obs)
-        # 내 주행의 평소 수준에 맞춰 기준을 조금씩 옮긴다
-        lev = {}
-        for k, (ok, bad) in LEVEL.items():
-            v = [] if k in CHOSEN else [g["m"][k] for g in self.groups.values() if k in g["m"] and g["n"] >= 2]
-            if len(v) >= 8:
-                c = min(ok * 1.35, max(ok * .7, .5 * ok + .5 * A.quant(v, .45)))
-                lev[k] = (round(c, 2), round(c + bad - ok, 2))
-            else:
-                lev[k] = (ok, bad)
-        self.lev = lev
-        self.adv = Advisor(self.model, lev)
+        # 내 주행의 평소 수준에 맞춰 기준을 조금씩 옮긴다(이퀄과 논이퀄은 따로)
+        self.advs = {}
+        for eq in (True, False):
+            lev = {}
+            for k, (ok, bad) in LEVEL.items():
+                v = [] if k in CHOSEN else [g["m"][k] for g in self.groups.values() if (g["car"] == "EQ") == eq and k in g["m"] and g["n"] >= 2]
+                if len(v) >= 8:
+                    c = min(ok * 1.35, max(ok * .7, .5 * ok + .5 * A.quant(v, .45)))
+                    lev[k] = (round(c, 2), round(c + bad - ok, 2))
+                else:
+                    lev[k] = (ok, bad)
+            self.advs[eq] = Advisor(self.model, lev)
         self.ver += 1
+
+    def adv(self, car):
+        return self.advs[car == "EQ"]
 
     # ---- 지금 보고 있는 것
     def current(self):
@@ -331,6 +344,8 @@ class Engine:
 
     def advice(self, track, car, purpose, setup, bias=None, count=None):
         """추천의 핵심. 화면용 사전을 돌려준다."""
+        adv = self.adv(car)
+        lev = adv.lev
         parc = self.prefs["method"] == "parc"
         bias = self.bias(purpose) if bias is None else bias
         count = int(count or self.prefs["count"])
@@ -342,7 +357,7 @@ class Engine:
             alt = self.groups.get((track, car, other, skey(setup)))
             if alt and alt["n"]:
                 g, est = alt, True
-                note.append(f"아직 {PURPOSE[purpose]} 주행이 없어 {PURPOSE[other]} 주행으로 계산했습니다.")
+                note.append(f"{PURPOSE[other]} 주행으로 계산했습니다.")
             elif purpose == "race":                     # 레이스 셋업이 퀄리 셋업에서 갈라진 경우
                 near = [x for k, x in self.groups.items() if k[0] == track and k[1] == car and x["n"] and self.base_match(x["setup"], setup)]
                 if near:
@@ -365,14 +380,14 @@ class Engine:
             if ch:
                 B, x = self.model.car(car), delta(ch[-1]["setup"], setup)
                 m0 = {k: v + (B[k].predict(x)[0] if k in B else 0) for k, v in ch[-1]["m"].items()}
-                note.append("아직 이 셋업으로 달린 랩이 없어, 고르신 문제와 바로 전 셋업의 측정값으로 계산했습니다. 달리면 더 정확해집니다.")
+                note.append("달리기 전 예상입니다. 달리면 더 정확해집니다.")
             else:
-                m0 = {k: v[0] * .8 for k, v in self.lev.items()}
-                note.append("아직 달린 랩이 없어, 고르신 문제만으로 계산했습니다. 달리면 더 정확해집니다.")
+                m0 = {k: v[0] * .8 for k, v in lev.items()}
+                note.append("달리기 전 예상입니다. 달리면 더 정확해집니다.")
             g = dict(key=key, setup=setup, n=0, m=m0, best=None, pace=None, spread=None)
         feels = self.feel_of(key) | (self.feel_of(g["key"]) if est else set())
         felt = felt_metrics(feels)
-        m = apply_feel(g["m"], feels, self.lev)
+        m = apply_feel(g["m"], feels, lev)
         ref, older = self.reference(track, car, purpose, g["key"])
         gap, anchor, gname, real = 0.0, None, None, None
         if not blind and ref and ref["pace"] < g["pace"]:
@@ -383,7 +398,7 @@ class Engine:
             if dg > gap:
                 gap, anchor, gname = dg, tidy(older["s"]), "예전 최고 기록"
                 real = g["best"] - older["t"]
-        slack = slackness(m, self.lev)
+        slack = slackness(m, lev)
         if "slow" in feels:
             gap, slack = max(gap, .35), max(slack, .5)
             if anchor is None and older:
@@ -394,18 +409,18 @@ class Engine:
         tried = set()
         ch = [x for x in self.chains.get(key[:3], []) if x["n"]]
         for a, b in zip(ch, ch[1:]):
-            v = verdict(a, b, self.adv, purpose, bias)
+            v = verdict(a, b, adv, purpose, bias)
             if v["state"] == "bad" and len(v["changes"]) <= 3:
                 for c in v["changes"]:
                     tried.add((c["k"], b["setup"][c["k"]] > a["setup"][c["k"]]))
         base, revert = g, False
         if prev and not est:
-            ver = verdict(prev, g, self.adv, purpose, bias)
+            ver = verdict(prev, g, adv, purpose, bias)
             ver["n"] = (prev["n"], g["n"])
             if ver["state"] == "bad" and g["n"] >= 2 and not feels and len(ver["changes"]) <= 6:
                 base, revert = prev, True
         out["verdict"] = ver
-        bm = apply_feel(base["m"], self.feel_of(base["key"]), self.lev) if revert else m
+        bm = apply_feel(base["m"], self.feel_of(base["key"]), lev) if revert else m
         bs = base["setup"] if revert else setup
         keys = RACE_KEYS if parc and purpose == "race" else KEYS
         race_m = None
@@ -413,19 +428,19 @@ class Engine:
             r = [x for k, x in self.groups.items() if k[:3] == (track, car, "race") and x["n"] and self.base_match(x["setup"], bs)]
             if r:
                 race_m = {k: v for k, v in max(r, key=lambda x: x["last"])["m"].items() if k not in CHOSEN}
-                note.append("파크페르메라서 같은 셋업의 레이스 주행도 함께 봤습니다.")
+                note.append("레이스 주행도 함께 봤습니다.")
         skip = self.store.skips(track, car)
-        picks = self.adv.pick(car, purpose, bs, bm, bias, 0 if revert else gap, 0 if revert else slack, anchor, keys, skip,
+        picks = adv.pick(car, purpose, bs, bm, bias, 0 if revert else gap, 0 if revert else slack, anchor, keys, skip,
                               1 if revert else count, race_m, tried, self.envelope(track, bs), () if revert else felt)
         if felt and not picks:
-            note.append("고르신 문제를 줄이려면 다른 쪽(주로 뒤 안정성)이 더 나빠져서, 권할 만한 변경이 없습니다.")
+            note.append("고른 문제를 고치면 다른 쪽이 더 나빠져 권하지 않습니다.")
         if felt and picks:
-            miss = [FEEL[f][0] for f in sorted(feels) if FEEL[f][1] and set(FEEL[f][1]) & set(bm) and not set(FEEL[f][1]) - self.adv.left]
+            miss = [FEEL[f][0] for f in sorted(feels) if FEEL[f][1] and set(FEEL[f][1]) & set(bm) and not set(FEEL[f][1]) - adv.left]
             if miss:
-                note.append(f"고르신 것 중 '{', '.join(miss)}'에 맞는 변경은 이번에 못 넣었습니다. 이대로 달린 뒤 남아 있으면 다시 골라 주세요.")
+                note.append(f"이번에 못 넣은 것: {', '.join(miss)}")
         rows, cur, mm, tgt = [], dict(bs), dict(bm), dict(bs)
         for p in picks:
-            e = self.adv.explain(car, purpose, cur, mm, p, bias, slack, gap, anchor, real, felt)
+            e = adv.explain(car, purpose, cur, mm, p, bias, slack, gap, anchor, real, felt)
             tgt[p[0]] = round(tgt[p[0]] + p[1] * STEP[p[0]], 1)
             for q, dv in p[3].items():
                 if q in mm:
@@ -433,7 +448,7 @@ class Engine:
             cur = dict(tgt)
             rows.append(e)
         if revert:
-            back = [dict(k=k, name=NAME[k], frm=fmt(k, setup[k]), to=fmt(k, bs[k]), why="바꾼 뒤 더 나빠져서 이전 값으로 되돌립니다.", src="방금 결과", eff=[], back=True)
+            back = [dict(k=k, name=NAME[k], frm=fmt(k, setup[k]), to=fmt(k, bs[k]), why="바꾼 뒤 더 나빠져서 이전 값으로 되돌립니다.", short="이전 값으로 되돌리기", src="방금 결과", eff=[], back=True)
                     for k in KEYS if setup[k] != bs[k] and (tgt[k] == bs[k])]
             for e in rows:
                 e["frm"] = fmt(e["k"], setup[e["k"]])
@@ -444,13 +459,13 @@ class Engine:
         out.update(state="good" if liked else "revert" if revert else "go" if rows else "ok", picks=rows, target=tidy(tgt), slack=round(slack, 2),
                    gap=round(gap, 3), real=round(real, 3) if real is not None else None, gapname=gname, feels=sorted(feels), skips=sorted(skip))
         if not blind and g["n"] < (2 if purpose == "quali" else 3):
-            note.append(f"깨끗한 랩이 {g['n']}개뿐이라 아직 덜 정확합니다.")
+            note.append(f"랩이 {g['n']}개라 아직 덜 정확합니다.")
         if g["spread"] and g["spread"] > g["best"] * .008:
-            note.append("랩마다 차이가 커서 셋업보다 운전 차이가 섞여 있을 수 있습니다.")
+            note.append("랩마다 차이가 커서 덜 정확합니다.")
         if parc and purpose == "race" and not rows:
-            left = [x["name"] for x in self.adv.symptoms(bm, None, [], purpose, bias, felt) if x["sev"] > .3][:2]
-            note.append(f"남은 문제({', '.join(left)})는 레이스 때 바꿀 수 있는 값으로는 못 고칩니다. 위에서 '퀄리'를 누르면 기본 셋업을 어떻게 바꿀지 나옵니다."
-                        if left else "파크페르메에서 바꿀 수 있는 값은 지금이 좋습니다.")
+            left = [x["name"] for x in adv.symptoms(bm, None, [], purpose, bias, felt) if x["sev"] > .3][:2]
+            note.append(f"남은 문제({', '.join(left)})는 레이스 때 못 고칩니다. 위에서 '퀄리'를 눌러 보세요."
+                        if left else "레이스 때 바꿀 값은 지금이 좋습니다.")
         return out
 
     def brief(self, g):
@@ -473,7 +488,7 @@ class Engine:
         if old:
             L_.remove(old)
         L_.insert(0, p)
-        del L_[8:]
+        del L_[60:]
         self.store.set_plan(key, p)
 
     def plan_view(self, p, setup):
@@ -509,11 +524,11 @@ class Engine:
         if not bp:
             return []
         if "brake" in feels and bp < 100:
-            return [f"브레이크 압력(Brake Pressure)이 지금 {bp}%입니다. 제동력에 바로 영향을 주는 값이니 100%로 먼저 올려 보세요. 바퀴가 잠기면 다시 내리면 됩니다."]
+            return [f"브레이크 압력(Brake Pressure)이 {bp}%입니다. 먼저 100%로 올려 보세요."]
         if "brake" in feels:
-            return ["브레이크 압력은 이미 100%라 더 올릴 수 없습니다."]
+            return ["브레이크 압력은 이미 100%입니다."]
         if {"lock", "lockR"} & set(feels) and bp > 85:
-            return [f"브레이크 압력(Brake Pressure)이 지금 {bp}%입니다. 계속 잠기면 2~3%씩 내리는 것도 방법입니다. 대신 제동 거리는 조금 늘어납니다."]
+            return [f"계속 잠기면 브레이크 압력(지금 {bp}%)을 2~3% 내려 보세요."]
         return []
 
     def state(self, purpose=None):
@@ -563,7 +578,7 @@ class Engine:
                               d=round((r["ms"] - best) / 1000, 3) if best else None, purpose=PURPOSE[r["purpose"]]) for r in reversed(rows)]
             if g and g["n"]:
                 cm = self.map_for(track) or []
-                o["symptoms"] = self.adv.symptoms(apply_feel(g["m"], self.feel_of(g["key"]), self.lev), g["agg"], cm, p, self.bias(p),
+                o["symptoms"] = self.adv(car).symptoms(apply_feel(g["m"], self.feel_of(g["key"]), self.adv(car).lev), g["agg"], cm, p, self.bias(p),
                                                    felt_metrics(self.feel_of(g["key"])))
                 for x in o["symptoms"]:                 # 화면의 숫자는 느낌으로 올린 값이 아니라 실제로 잰 값
                     x["v"] = None if x["k"] in CHOSEN or x["k"] not in g["m"] else round(g["m"][x["k"]], 2)
@@ -612,7 +627,7 @@ class Engine:
                 sev = {}
                 for nm, key in (("in", "in_rear"), ("us", "in_us"), ("mid", "mid_us_" + k["c"]), ("out", "out_" + k["c"])):
                     v = d(dict([("in", "rs_in"), ("us", "us_in"), ("mid", "us_mid"), ("out", "rs_out")])[nm])
-                    ok, bad = self.lev[key]
+                    ok, bad = self.adv(c["car"]).lev[key]
                     sev[nm] = None if v is None else dict(v=v, s=round(max(0, min(1.6, (v - ok) / (bad - ok))), 2), ok=ok)
                 rows.append(dict(n=k["n"], p=k["p"], c=k["c"], cn=A.CLASS_NAME[k["c"]], vmin=b["vmin"], dt=round((b["tt"] - q["tt"]) / 1000, 3) if q else None,
                                  dv=round(b["vmin"] - q["vmin"]) if q else None, sev=sev, cs=round((a.get("cs_out") or 0), 2), spin=round(a.get("spin") or 0, 2),
@@ -638,16 +653,17 @@ class Engine:
             for key, gs in self.chains.items():
                 p = None
                 rec = {x["skey"]: x for x in self.plans.get(key, [])}
-                for g in gs:
+                for i, g in enumerate(gs):
                     b = self.brief(g)
+                    nx = gs[i + 1]["setup"] if i + 1 < len(gs) else None
                     if p is not None and g["n"] and p["n"]:
-                        v = verdict(p, g, self.adv, key[2], self.bias(key[2]))
+                        v = verdict(p, g, self.adv(key[1]), key[2], self.bias(key[2]))
                         b["verdict"] = dict(state=v["state"], dlap=v["dlap"], changes=v["changes"])
                     if g["n"]:
                         p = g
                     b["laps"] = laps.get(g["key"], [])
                     x = rec.get(g["skey"])
-                    b["picks"] = [dict(name=r["name"], frm=r["frm"], to=r["to"]) for r in x["picks"]] if x else []
+                    b["picks"] = [dict(k=r["k"], name=r["name"], frm=r["frm"], to=r["to"], short=r.get("short") or r.get("why"), done=nx and fmt(r["k"], nx[r["k"]]) == r["to"]) for r in x["picks"]] if x else []
                     out.append(b)
             out.sort(key=lambda b: -b["ts"])
             return dict(rows=[b for b in out if (track is None or b["track"] == track) and (car is None or b["car"] == car)],
@@ -708,13 +724,13 @@ class Engine:
             rows = [dict(k=r["k"], name=NAME[r["k"]], step=fmt(r["k"], STEP[r["k"]]), eff={m: r[m] for m in show}) for r in T]
             cars = sorted({k[1] for k in self.groups})
             tr = []
-            for x in cars:
+            for x in (x for x in cars if x != "EQ"):
                 acc = {}
                 for (t, ca, p), gs in self.chains.items():
                     if ca != x:
                         continue
                     mine = [g for g in gs if g["n"] >= 2]
-                    rest = [g for (t2, c2, p2), g2 in self.chains.items() if t2 == t and p2 == p and c2 != x for g in g2 if g["n"] >= 2]
+                    rest = [g for (t2, c2, p2), g2 in self.chains.items() if t2 == t and p2 == p and c2 not in (x, "EQ") for g in g2 if g["n"] >= 2]
                     if not mine or not rest:
                         continue
                     for m in ("out_slow", "out_mid", "out_fast", "in_rear", "in_us", "mid_us_slow", "mid_us_mid", "mid_us_fast", "vmax", "brk", "wearR", "wearF", "pace"):
@@ -732,7 +748,80 @@ class Engine:
                                d={m: round(sum(v) / len(v), 2) for m, v in acc.items()}))
             return dict(car=car, carName=car_name(car), cars=[(x, car_name(x)) for x in cars], rows=rows, metrics={m: LABEL.get(m, "랩타임") for m in show},
                         units={m: UNIT[m] for m in show}, traits=tr, obs=sum(1 for o in self.model.obs if o[0] == car), all=len(self.model.obs),
-                        lev={k: dict(name=LABEL[k], ok=v[0], bad=v[1], base=LEVEL[k][0], unit=UNIT[k]) for k, v in self.lev.items()})
+                        lev={k: dict(name=LABEL[k], ok=v[0], bad=v[1], base=LEVEL[k][0], unit=UNIT[k]) for k, v in self.adv(car).lev.items()})
+
+    # ---- 운전 스타일
+    def kind(self, eq):
+        """이퀄(또는 논이퀄)로 달린 깨끗한 랩과 셋업 묶음"""
+        return ([r for r in self.rows if not r["hidden"] and r["clean"] and (r["car"] == "EQ") == eq],
+                [g for g in self.groups.values() if g["n"] and (g["car"] == "EQ") == eq])
+
+    def style(self, eq=None):
+        with self.lock:
+            c = self.current()
+            n = {x: len(self.kind(x)[0]) for x in (True, False)}
+            if eq is None:
+                eq = c["car"] == "EQ" if c and n[c["car"] == "EQ"] else n[True] >= n[False]
+            rows, gs = self.kind(eq)
+            o = style.summary(rows, gs)
+            o.update(eq=eq, count={"eq": n[True], "ne": n[False]})
+            o["spots"] = [dict(trackName=TRACKS.get(t, f"트랙 {t}"), corners=[dict(n=cm[i]["n"], d=d) for i, d in L_ if i < len(cm) and d > .02])
+                          for t, L_ in o["spots"].items() for cm in [self.map_for(t) or []]]
+            f = {}
+            for (t, car, p, s), w in self.feels.items():
+                if (car == "EQ") == eq:
+                    for x in w - {"good"}:
+                        f[x] = f.get(x, 0) + 1
+            o["feels"] = [dict(name=FEEL[k][0], n=v) for k, v in sorted(f.items(), key=lambda x: -x[1]) if k in FEEL][:3]
+            best = {}
+            for g in gs:                                # 트랙마다 가장 빨랐던 셋업의 평균
+                if g["purpose"] == "quali" and (g["track"] not in best or g["pace"] < best[g["track"]]["pace"]):
+                    best[g["track"]] = g
+            o["setup"] = tidy({k: sum(g["setup"][k] for g in best.values()) / len(best) for k in KEYS}, True) if best else None
+            o["share"] = f"https://github.com/{REPO}/issues/new" if REPO else None
+            return o
+
+    def share(self):
+        """분석용 자료(숫자만). 이름, PC, 날짜는 넣지 않는다."""
+        with self.lock:
+            out = [f"app {VERSION}"]
+            for eq in (True, False):
+                rows, gs = self.kind(eq)
+                if not rows:
+                    continue
+                s = style.summary(rows, gs)
+                out.append(f"[{'EQ' if eq else 'NON-EQ'}] laps {len(rows)} sets {len(gs)} tracks {s['tracks']}")
+                out.append("style " + " ".join(f"{k}={v:g}" for k, v in s["val"].items()))
+                f = {}
+                for (t, car, p, sk), w in self.feels.items():
+                    if (car == "EQ") == eq:
+                        for x in w:
+                            f[x] = f.get(x, 0) + 1
+                if f:
+                    out.append("feel " + " ".join(f"{k}={v}" for k, v in sorted(f.items())))
+                for car in sorted({g["car"] for g in gs}):
+                    n = sum(1 for x in self.model.obs if x[0] == car)
+                    if n:
+                        B, L_ = self.model.car(car), []
+                        for m in METRICS:
+                            v = [f"{k}{B[m].m[IDX[k]]:+.3g}" for k in KEYS if self.model.moved(car, m, IDX[k]) >= .1 and abs(B[m].m[IDX[k]]) > .01 * NOISE[m]]
+                            if v:
+                                L_.append(m + ":" + ",".join(v))
+                        out.append(f"learn {car} n={n} " + " ".join(L_))
+                top = {}
+                for g in gs:
+                    k = (g["track"], g["car"], g["purpose"])
+                    if k not in top or g["pace"] < top[k]["pace"]:
+                        top[k] = g
+                for (t, car, p), g in sorted(top.items(), key=lambda x: -x[1]["last"]):
+                    out.append(f"best t{t} {car} {p} {g['best']:.3f} n{g['n']} {g['skey']}")
+                for t, car, p, x, dy, a, b in sorted((o for o in self.tests if (o[1] == "EQ") == eq), key=lambda o: -o[6]["first"]):
+                    ch = ",".join(f"{k}{fmt(k, a['setup'][k])}>{fmt(k, b['setup'][k])}" for k, v in zip(KEYS, x) if v)
+                    out.append(f"test t{t} {car} {p} n{a['n']}/{b['n']} {ch}: " + " ".join(f"{m}{v:+.2g}" for m, v in dy.items() if v is not None and abs(v) > .25 * NOISE[m]))
+            while len("\n".join(out)) > 4200:            # 주소 길이 제한 때문에 오래된 비교, 오래된 트랙부터 뺀다
+                i = next((max(i for i, x in enumerate(out) if x.startswith(w)) for w in ("test", "best") if any(x.startswith(w) for x in out)), len(out) - 1)
+                del out[i]
+            return "\n".join(out)
 
     # ---- 화면에서 누른 것
     def act(self, a):

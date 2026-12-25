@@ -35,12 +35,21 @@ def spawn(exe, *args):
 
 
 class Updater:
-    def __init__(self, base, feed=None):
+    def __init__(self, base, feed=None, conf=None):
         self.base, self.dir = base, os.path.join(base, "_update")
+        self.conf = conf                                      # 자동 업데이트를 껐는지 적어 두는 파일(기록 폴더)
+        self.auto = True
+        try:
+            with open(conf or "", encoding="utf-8") as f:
+                self.auto = bool(json.load(f).get("auto", True))
+        except (OSError, ValueError, AttributeError):
+            pass
         self.mark = os.path.join(self.dir, "ready.json")
         self.feed = feed or (f"https://api.github.com/repos/{REPO}/releases/latest" if REPO else None)
         self.src = feed.rsplit("/", 1)[0] + "/" if feed else f"https://github.com/{REPO}/releases/download/"
         self.ready, self.error, self.checked = None, "", None
+        self.latest, self.rel, self.busy = None, None, ""     # GitHub의 최신 버전, 그 정보, 지금 하는 일
+        self.lock, self.wake = threading.Lock(), threading.Event()
 
     def _mark(self):
         try:
@@ -68,12 +77,34 @@ class Updater:
         if os.path.isdir(self.dir) and not self.staged() and not self._mark().get("failed"):
             shutil.rmtree(self.dir, ignore_errors=True)      # 바꾸고 남은 것
         while self.feed:
+            self.look()
+            self.wake.wait(6 * 3600)
+            self.wake.clear()
+
+    def set_auto(self, on):
+        self.auto = bool(on)
+        if self.conf:
+            os.makedirs(os.path.dirname(self.conf), exist_ok=True)
+            with open(self.conf, "w", encoding="utf-8") as f:
+                json.dump(dict(auto=self.auto), f)
+        if self.auto:
+            self.wake.set()                                   # 켜면 바로 확인하고 받는다
+
+    def look(self, force=False):
+        """최신 버전을 확인한다. 자동이 켜져 있거나 직접 눌렀으면(force) 받아 두기까지 한다."""
+        with self.lock:
             try:
+                self.busy = "확인"
                 self.check()
+                if self.auto or force:
+                    self.busy = "받기"
+                    self.fetch(force)
                 self.error = ""
             except Exception as e:                            # 인터넷이 없어도 프로그램은 그대로 쓴다
                 self.error = f"{type(e).__name__}: {e}"
-            time.sleep(6 * 3600)
+            finally:
+                self.busy = ""
+        return not self.error
 
     def _get(self, url, limit):
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "f1-setup-coach"}), timeout=20) as r:
@@ -85,12 +116,22 @@ class Updater:
         return b
 
     def check(self):
-        if self.staged():
+        o = json.loads(self._get(self.feed, 1 << 20))
+        v = num(o.get("tag_name"))
+        if not v:
+            raise ValueError("버전 정보가 올바르지 않음")
+        self.checked, self.rel, self.latest = time.time(), o, ".".join(map(str, v))
+
+    def newer(self):
+        return bool(self.latest and num(self.latest) > num(VERSION))
+
+    def fetch(self, force=False):
+        """새 버전이면 받아서 검사하고 바꿀 준비를 해 둔다."""
+        if self.staged() and num(self._mark()["version"]) >= num(self.latest):
             self.ready = self._mark()["version"]
             return
-        o = json.loads(self._get(self.feed, 1 << 20))
-        v, self.checked = num(o.get("tag_name")), time.time()
-        if not v or v <= num(VERSION) or self._mark().get("failed") == o["tag_name"].lstrip("v"):
+        o = self.rel
+        if not self.newer() or not force and self._mark().get("failed") == self.latest:
             return
         a = next((x for x in o.get("assets", []) if x.get("name") == ASSET), None)
         want = (a or {}).get("digest") or ""

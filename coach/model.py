@@ -101,7 +101,7 @@ def delta(a, b):
 
 
 class Model:
-    """차마다 따로 배운다: 다른 차에서 배운 것 → 불확실성을 넓혀 → 이 차에서 배운 것."""
+    """차마다 따로 배운다: 다른 논이퀄 차에서 배운 것 → 불확실성을 넓혀 → 이 차에서 배운 것. 이퀄과 논이퀄은 서로 섞지 않는다."""
 
     def __init__(self, seeds=()):
         base = {m: Belief(m) for m in METRICS}
@@ -127,7 +127,7 @@ class Model:
         for m, b0 in self.base.items():
             b = b0.copy()
             for c, x, dy, sc in self.obs:
-                if c != car and dy.get(m) is not None:
+                if c != car and "EQ" not in (c, car) and dy.get(m) is not None:
                     b.update(x, dy[m], NOISE[m] * 1.4 * sc)
             b = b.copy(widen=.6)
             b.n = 0

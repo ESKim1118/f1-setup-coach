@@ -53,7 +53,7 @@ def car_key(team, equal):
 
 def car_name(key):
     if key == "EQ":
-        return "이퀄(모든 차 동일)"
+        return "이퀄"
     return "논이퀄 " + TEAMS.get(int(key), f"팀 {key}")
 
 

@@ -122,7 +122,7 @@ class Store:
             out.setdefault((t, c, p), []).append(json.loads(b))
         return out
 
-    def set_plan(self, key, p, keep=8):
+    def set_plan(self, key, p, keep=60):
         self._x("insert or replace into plan values(?,?,?,?,?,?)", (*key, p["skey"], p["ts"], json.dumps(p)))
         self._x("delete from plan where track=? and car=? and purpose=? and skey not in "
                 "(select skey from plan where track=? and car=? and purpose=? order by ts desc limit ?)", (*key, *key, keep))

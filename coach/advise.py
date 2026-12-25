@@ -19,6 +19,10 @@ CURE = dict(out_slow="저속 코너 탈출에서 뒤가 미끄러지는 것을 �
             lockR="뒷바퀴 잠김을 줄입니다.", tf="앞 타이어 온도를 낮춥니다.", tr="뒤 타이어 온도를 낮춥니다.",
             wearF="앞 타이어 마모를 줄입니다.", wearR="뒤 타이어 마모를 줄입니다.",
             brk="제동 거리를 줄입니다.", top="최고 속도가 실제로 오르는지 시험합니다.")
+SHORT = dict(out_slow="저속 탈출 안정", out_mid="중속 탈출 안정", out_fast="고속 코너 안정", in_rear="진입 때 뒤 안정", in_us="진입 때 앞이 더 돎",
+             mid_us_slow="저속에서 앞이 더 돎", mid_us_mid="중속에서 앞이 더 돎", mid_us_fast="고속에서 앞이 더 돎", spin="휠스핀 줄이기", lockF="앞바퀴 잠김 줄이기",
+             lockR="뒷바퀴 잠김 줄이기", tf="앞 타이어 온도 낮추기", tr="뒤 타이어 온도 낮추기", wearF="앞 타이어 마모 줄이기", wearR="뒤 타이어 마모 줄이기",
+             brk="제동 거리 줄이기", top="최고 속도 올리기 시험")
 UNIT = dict(out_slow="°", out_mid="°", out_fast="°", in_rear="°", in_us="°", mid_us_slow="°", mid_us_mid="°", mid_us_fast="°", spin="초", brk="m", top="km/h",
             lockF="초", lockR="초", tf="℃", tr="℃", wearF="%", wearR="%", lap="초")
 CORNER_KEY = dict(out_slow=("rs_out", ("slow",)), out_mid=("rs_out", ("mid",)), out_fast=("rs_out", ("fast",)),
@@ -258,12 +262,12 @@ class Advisor:
         far = anchor and (anchor[k] - setup[k]) * n > 0
         if not top and far and gap > .1:
             why = f"{'탈출은 안정적인데 ' if slack > .15 else ''}내 최고 기록보다 {real if real is not None else gap:.2f}초 느립니다. 그때 셋업({fmt(k, anchor[k])}) 쪽으로 조금 돌립니다."
-            src = "내 최고 기록"
+            src, short = "내 최고 기록", "내 최고 기록 쪽으로"
         elif not top:
             why = "안정성에 여유가 있어 앞이 더 잘 돌도록 바꿉니다." if slack else "작은 문제들을 고르게 줄입니다."
-            src = "일반적인 경향"
+            src, short = "일반적인 경향", "앞이 더 돌게" if slack else "작은 문제 고르게 줄이기"
         else:
-            why = CURE[top]
+            why, short = CURE[top], SHORT[top]
             code = PRIOR[top].get(k, (0, 0, "G"))[2]
             src = {"M": "게임에서 직접 잰 값", "D": "주행 기록 통계"}.get(code, "일반적인 경향")
         if not gain and slack:
@@ -275,7 +279,7 @@ class Advisor:
             why += " 몬차에서는 윙을 0~50으로 바꿔도 최고 속도가 같았습니다."
         eff = [dict(name=LABEL[q], d=round(dv, 2), unit=UNIT[q], good=True) for _, q, dv in gain[:2]]
         eff += [dict(name=LABEL[q], d=round(dv, 2), unit=UNIT[q], good=False) for _, q, dv in loss[:1]]
-        return dict(k=k, name=NAME[k], frm=fmt(k, setup[k]), to=fmt(k, round(setup[k] + n * STEP[k], 1)), n=n, why=why, src=src,
+        return dict(k=k, name=NAME[k], frm=fmt(k, setup[k]), to=fmt(k, round(setup[k] + n * STEP[k], 1)), n=n, why=why, short=short, src=src,
                     metric=top, eff=eff)
 
     def symptoms(self, m, agg, cmap, purpose, bias=0.0, felt=()):

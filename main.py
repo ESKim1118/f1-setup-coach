@@ -70,10 +70,10 @@ def main():
         if not o.no_window:
             show(o.port)
         return
-    upd = update.Updater(BASE, o.feed if (o.feed or "").startswith("http://127.0.0.1:") else None) if FROZEN else None
-    if upd and upd.launch(*keep, *(["--no-window"] if o.no_window else [])):       # 받아 둔 새 버전으로 바꾸고 다시 켠다
-        return
     d = o.data or data_dir()
+    upd = update.Updater(BASE, o.feed if (o.feed or "").startswith("http://127.0.0.1:") else None, os.path.join(d, "update.json")) if FROZEN else None
+    if upd and upd.auto and upd.launch(*keep, *(["--no-window"] if o.no_window else [])):       # 받아 둔 새 버전으로 바꾸고 다시 켠다
+        return
     os.makedirs(d, exist_ok=True)
     try:
         eng = Engine(d, os.path.join(HERE, "data"))

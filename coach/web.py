@@ -57,7 +57,8 @@ def serve(engine, rx, web_dir, port, on_quit, updater=None):
                     o["dir"] = engine.dir
                     o["build"] = build
                     u_ = updater and updater[0]
-                    o["app"] = dict(version=VERSION, auto=bool(u_ and u_.feed), ready=u_.ready if u_ else None, checked=u_.checked if u_ else None, error=u_.error if u_ else "")
+                    o["app"] = dict(version=VERSION, can=bool(u_ and u_.feed), auto=bool(u_ and u_.auto), ready=u_.ready if u_ else None, latest=u_.latest if u_ else None,
+                                    newer=bool(u_ and u_.newer()), checked=u_.checked if u_ else None, error=u_.error if u_ else "", busy=u_.busy if u_ else "")
                     return self._send(200, o)
                 if u.path == "/api/ping":
                     return self._send(200, {"app": "f1-setup-coach"})
@@ -67,6 +68,10 @@ def serve(engine, rx, web_dir, port, on_quit, updater=None):
                     return self._send(200, engine.history(num("track"), q.get("car") or None))
                 if u.path == "/api/learned":
                     return self._send(200, engine.learned(q.get("car") or None))
+                if u.path == "/api/style":
+                    return self._send(200, engine.style({"eq": True, "ne": False}.get(q.get("kind"))))
+                if u.path == "/api/share":
+                    return self._send(200, {"text": engine.share()})
                 if u.path == "/api/starts" and num("track") is not None:
                     return self._send(200, engine.start_setups(num("track"), q.get("car", "EQ"), pur or "quali"))
                 if u.path == "/api/trace" and num("id") is not None:
@@ -91,10 +96,21 @@ def serve(engine, rx, web_dir, port, on_quit, updater=None):
                 return self._send(403, {"error": "forbidden"})
             try:
                 a = json.loads(self.rfile.read(n) or b"{}")
-                if a.get("do") == "update":
-                    ok = bool(updater and updater[0].launch(*updater[1], "--no-window"))
-                    self._send(200, {"ok": ok})
-                    if ok:
+                if a.get("do") in ("update", "check", "auto"):
+                    if not updater or not updater[0].feed:
+                        return self._send(200, {"ok": False})
+                    up, args = updater
+                    if a["do"] == "auto":
+                        up.set_auto(a.get("v") is True)
+                        return self._send(200, {"ok": True})
+                    if a["do"] == "check":
+                        ok = up.look()
+                    else:                                     # 받아 둔 것이 없으면 지금 받아서 바꾼다
+                        if not up.staged():
+                            up.look(True)
+                        ok = up.launch(*args, "--no-window")
+                    self._send(200, {"ok": ok, "error": up.error})
+                    if ok and a["do"] == "update":
                         threading.Thread(target=on_quit, daemon=True).start()
                     return
                 if a.get("do") == "quit":
