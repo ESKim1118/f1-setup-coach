@@ -63,7 +63,7 @@ def serve(engine, rx, web_dir, port, on_quit, updater=None):
                 if u.path == "/api/ping":
                     return self._send(200, {"app": "f1-setup-coach"})
                 if u.path == "/api/corners":
-                    return self._send(200, engine.corners(pur))
+                    return self._send(200, engine.compare(num("lap"), num("ref"), num("track"), pur))
                 if u.path == "/api/history":
                     return self._send(200, engine.history(num("track"), q.get("car") or None))
                 if u.path == "/api/learned":

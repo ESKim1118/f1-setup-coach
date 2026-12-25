@@ -112,8 +112,8 @@ class Store:
     def skips(self, track, car):
         return {r[0] for r in self._q("select k from skip where track=? and car=?", (track, car))}
 
-    def set_sums(self, i, sums):
-        self._x("update laps set sums=? where id=?", (json.dumps(sums), i))
+    def set_sums(self, i, sums, corners=None):
+        self._x("update laps set sums=?, corners=coalesce(?, corners) where id=?", (json.dumps(sums), json.dumps(corners) if corners else None, i))
 
     def plans(self):
         """{(트랙, 차, 용도): [추천, ...]} 최근 것부터"""

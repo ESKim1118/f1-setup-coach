@@ -136,12 +136,25 @@ select{padding:7px 10px;border:1px solid var(--line2);border-radius:8px;backgrou
 .tag{color:var(--accent);font-size:.8rem;font-weight:600}
 /* 차트 */
 .legend{display:flex;gap:18px;font-size:.88rem;color:var(--soft);margin:6px 0 2px;flex-wrap:wrap}
-.legend i{display:inline-block;width:16px;height:0;border-top:2.5px solid;border-radius:2px;vertical-align:middle;margin-right:7px}
+.key{display:inline-block;width:16px;height:0;border-top:2.5px solid;border-radius:2px;vertical-align:middle;margin-right:7px}
 svg.ch{display:block;width:100%;height:auto;touch-action:none}
 svg.ch text{fill:var(--faint);font-size:11px;font-family:inherit}
 svg.ch .gl{stroke:var(--line);stroke-width:1}
+svg.ch .gl.zero{stroke:var(--line2)}
+svg.ch .pn{fill:var(--soft)}
 svg.ch .ln{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
 #tip{position:fixed;z-index:9;pointer-events:none;background:var(--card);border:1px solid var(--line2);border-radius:8px;padding:8px 11px;font-size:.85rem;box-shadow:0 4px 14px #0003;font-variant-numeric:tabular-nums}
+.scroll+.hint{margin-top:8px}
+.turns{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 12px}
+.turns button{border:1px solid var(--line2);background:none;border-radius:7px;padding:4px 10px;font-size:.88rem;color:var(--soft)}
+.turns button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.filters.two{margin:10px 0 6px}.filters.two label{flex:1 1 260px;max-width:420px}
+.spots{gap:0 28px}.spots .mini td{padding-right:14px}
+.laps td,.laps th,.pair td,.pair th,.cor td,.cor th{white-space:nowrap;padding-right:18px}.laps .num+:not(.num),.pair .num+:not(.num){padding-left:0}
+tr.dim b{font-weight:400}tr.dim .link{color:var(--accent)}
+.db{position:relative;display:inline-block;width:110px;height:8px;background:linear-gradient(var(--line2),var(--line2)) center/1px 100% no-repeat}
+.db i{position:absolute;top:0;height:8px}.db .sl{left:50%;background:var(--s2);border-radius:0 3px 3px 0}.db .fa{right:50%;background:var(--s1);border-radius:3px 0 0 3px}
+#tip table{width:auto;margin:3px 0}#tip td,#tip th{border:0;padding:1px 12px 1px 0}#tip .key{width:12px;margin-right:5px}
 /* 설정 */
 .set{display:grid;gap:6px;padding:14px 0;border-top:1px solid var(--line)}
 .set:first-of-type{border-top:0}

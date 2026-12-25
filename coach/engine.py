@@ -37,6 +37,35 @@ def tidy(s, snap=False):
     return out
 
 
+def sectors(r):
+    """구간 기록 세 개(ms). 게임이 구간을 다 주지 않은 랩은 None"""
+    s = (r["s1"] or 0, r["s2"] or 0, r["ms"] - (r["s1"] or 0) - (r["s2"] or 0))
+    return s if min(s) > 5000 else None
+
+
+def lost(a, b, x):
+    """이 코너에서 시간이 왜 달랐는지. a: 볼 랩, b: 비교할 랩, x: 화면에 보낼 차이. 느렸으면 느린 이유를, 빨랐으면 빠른 이유를 고른다."""
+    z = 1 if x["dt"] >= 0 else -1
+    out = []
+
+    def add(v, lim, slow, fast):
+        if v is not None and v * z >= lim:
+            out.append((slow if z > 0 else fast).format(abs(round(v))))
+    neg = lambda v: None if v is None else -v
+    sub = lambda k: None if a.get(k) is None or b.get(k) is None else a[k] - b[k]
+    add(x["dbrake"], 15, "브레이크를 {}m 일찍 밟음", "브레이크를 {}m 늦게 밟음")          # 신호가 1초에 10번이면 10m 안쪽은 구별되지 않는다
+    if x["dbrake"] is None and bool(x["brake"]) != bool(x["brake2"]):           # 한쪽만 밟았다. 밟은 쪽이 느릴 때만 이유가 된다
+        if bool(x["brake"]) == (z > 0):
+            out.append("브레이크를 밟음(비교할 랩은 안 밟음)" if z > 0 else "브레이크를 안 밟음")
+    add(neg(x["dv"]), 3, "최저 속도 {}km/h 낮음", "최저 속도 {}km/h 높음")
+    add(x["dthr"], 15, "풀스로틀이 {}m 늦음", "풀스로틀이 {}m 빠름")
+    add(neg(x["dvex"]), 4, "탈출 속도 {}km/h 낮음", "탈출 속도 {}km/h 높음")
+    add(sub("rs_out"), 1.5, "탈출에서 뒤가 더 미끄러짐", "탈출에서 뒤가 덜 미끄러짐")
+    add(sub("us_mid"), 1, "앞이 더 밀림", "앞이 덜 밀림")
+    add(sub("lift"), 1, "가속 중에 스로틀을 뗌", "스로틀을 떼지 않음")
+    return out[:3]
+
+
 class Engine:
     def __init__(self, data_dir, res_dir):
         os.makedirs(data_dir, exist_ok=True)
@@ -61,6 +90,7 @@ class Engine:
         self.rows = self.store.laps()
         self.store.rename_feels(OLD_FEEL)
         self.feels = self.store.feels()
+        self.maps = {}
         for r in self.rows:                             # 예전 버전이 저장한 랩에 제동 거리를 채운다
             if "brk" not in r["sums"]:
                 tr = self.store.trace(r["id"])
@@ -69,7 +99,12 @@ class Engine:
             if "st" not in r["sums"]:                   # 예전 랩의 운전 습관
                 r["sums"]["st"] = style.measure(self.store.trace(r["id"]))
                 self.store.set_sums(r["id"], r["sums"])
-        self.maps = {}
+            if "ends" not in r["sums"]:                 # 예전 랩의 첫 코너와 마지막 코너 시간
+                tr, cm = self.store.trace(r["id"]), self.map_for(r["track"])
+                r["sums"]["ends"] = int(bool(tr and cm))
+                if tr and cm:
+                    A.true_ends(r["corners"], tr["t"], cm, r["ms"], tr["step"])
+                self.store.set_sums(r["id"], r["sums"], r["corners"])
         self.cache = {}
         self.model = Model()
         self.ver = 1
@@ -169,7 +204,8 @@ class Engine:
         trace = dict(step=5, v=[round(x) for x in g["v"]], t=[round(x) for x in g["t"]], th=[round(x, 2) for x in g["th"]],
                      br=[round(x, 2) for x in g["br"]], sr=[round(abs(x), 1) for x in g["sr"]], sf=[round(abs(x), 1) for x in g["sf"]],
                      x=[round(x, 1) for x in g["x"]], z=[round(x, 1) for x in g["z"]])
-        sums["st"] = style.measure(trace)
+        sums["st"], sums["ends"] = style.measure(trace), 1
+        A.true_ends(cs, trace["t"], cm, ms)
         row["id"] = self.store.add_lap(row, trace)
         row["hidden"] = 0
         self.rows.append(row)
@@ -531,6 +567,13 @@ class Engine:
             return [f"계속 잠기면 브레이크 압력(지금 {bp}%)을 2~3% 내려 보세요."]
         return []
 
+    def symptoms(self, g, p):
+        adv, f = self.adv(g["car"]), self.feel_of(g["key"])
+        out = adv.symptoms(apply_feel(g["m"], f, adv.lev), g["agg"], self.map_for(g["track"]) or [], p, self.bias(p), felt_metrics(f))
+        for x in out:                                   # 화면의 숫자는 느낌으로 올린 값이 아니라 실제로 잰 값
+            x["v"] = None if x["k"] in CHOSEN or x["k"] not in g["m"] else round(g["m"][x["k"]], 2)
+        return out
+
     def state(self, purpose=None):
         with self.lock:
             c = self.current()
@@ -577,11 +620,7 @@ class Engine:
             o["laps"] = [dict(id=r["id"], num=r["num"], ms=r["ms"], clean=r["clean"], why=r["why"], tyre=TYRES.get(r["tyre"], ""), age=r["age"],
                               d=round((r["ms"] - best) / 1000, 3) if best else None, purpose=PURPOSE[r["purpose"]]) for r in reversed(rows)]
             if g and g["n"]:
-                cm = self.map_for(track) or []
-                o["symptoms"] = self.adv(car).symptoms(apply_feel(g["m"], self.feel_of(g["key"]), self.adv(car).lev), g["agg"], cm, p, self.bias(p),
-                                                   felt_metrics(self.feel_of(g["key"])))
-                for x in o["symptoms"]:                 # 화면의 숫자는 느낌으로 올린 값이 아니라 실제로 잰 값
-                    x["v"] = None if x["k"] in CHOSEN or x["k"] not in g["m"] else round(g["m"][x["k"]], 2)
+                o["symptoms"] = self.symptoms(g, p)
                 o["run"] = dict(n=g["n"], best=g["best"], spread=g["spread"], vmax=g["m"].get("vmax"), wearF=g["m"].get("wearF"), wearR=g["m"].get("wearR"), brk=g["m"].get("brk"),
                                 purpose=PURPOSE[g["purpose"]])
                 alts = []
@@ -598,76 +637,114 @@ class Engine:
             return o
 
     # ---- 다른 화면
-    def corners(self, purpose=None):
+    def lap_view(self, r, best=None, sec=None):
+        """화면에 보낼 랩 하나. best: 견줄 기록(ms), sec: 구간마다 가장 빠른 기록"""
+        w, z, s = r["wear"], r["sums"] or {}, sectors(r)
+        return dict(id=r["id"], ts=r["ts"], ms=r["ms"], clean=r["clean"], why=r["why"], tyre=TYRES.get(r["tyre"], ""), age=r["age"], sec=s,
+                    top=[bool(s and sec and r["clean"] and a <= b) for a, b in zip(s or (0, 0, 0), sec or (0, 0, 0))],
+                    d=round((r["ms"] - best) / 1000, 3) if best else None, vmax=z.get("vmax"), brk=z.get("brk"),
+                    wearF=round((w[2] + w[3]) / 2, 1) if w else None, wearR=round((w[0] + w[1]) / 2, 1) if w else None)
+
+    def numbers(self):
+        """셋업 번호: 같은 트랙·차·용도에서 처음 쓴 순서"""
+        return {g["key"]: i for gs in self.chains.values() for i, g in enumerate(gs, 1)}
+
+    def compare(self, lap=None, ref=None, track=None, purpose=None):
+        """랩 두 개를 코너마다 비교한다. 고르지 않으면 마지막 랩과 그 차의 최고 랩."""
         with self.lock:
-            c = self.current()
-            if not c or not c["setup"]:
-                return {}
-            p = purpose or c["purpose"]
-            sk = skey(c["setup"])
-            g = self.groups.get((c["track"], c["car"], p, sk))
-            if not g or not g["n"]:
-                g = max((x for k, x in self.groups.items() if k[0] == c["track"] and k[1] == c["car"] and x["n"]), key=lambda x: x["last"], default=None)
-            if not g:
-                return {}
-            cm = self.map_for(c["track"]) or []
-            ref, _ = self.reference(c["track"], c["car"], g["purpose"], g["key"])
-            how = "같은 차의 다른 셋업 최고 랩"
-            if not ref:
-                o = [x for k, x in self.groups.items() if k[0] == c["track"] and x["n"] and k != g["key"]]
-                ref, how = min(o, key=lambda x: x["best"], default=None), "다른 차·용도의 최고 랩"
-            rr = next((r for r in self.rows if ref and r["id"] == ref["best_id"]), None)
-            me = next(r for r in self.rows if r["id"] == g["best_id"])
-            rows = []
+            rows = [r for r in self.rows if not r["hidden"]]
+            me = next((r for r in rows if r["id"] == lap), None)
+            if not me:
+                if track is None:
+                    c = self.current()
+                    track = c and c["track"]
+                L_ = [r for r in rows if r["track"] == track]
+                me = next((r for r in reversed(L_) if r["purpose"] == (purpose or r["purpose"])), L_[-1] if L_ else None)
+                if not me:
+                    return {}
+                lap = None
+            L_ = [r for r in rows if r["track"] == me["track"]]
+            rest = [r for r in L_ if r is not me]
+            rr, how = next((r for r in rest if r["id"] == ref), None), ""
+            if not rr:
+                ref = None
+                fast = lambda x: min((r for r in rest if r["clean"] and x(r)), key=lambda r: r["ms"], default=None)
+                mine = lambda r: (r["car"], r["purpose"]) == (me["car"], me["purpose"])
+                rr, how = fast(mine), "내 최고 랩"
+                if rr and me["clean"] and rr["ms"] >= me["ms"]:     # 고른 랩이 이미 최고 랩
+                    o = fast(lambda r: mine(r) and r["skey"] != me["skey"])
+                    rr, how = (o, "다른 셋업의 최고 랩") if o else (rr, "두 번째로 빠른 랩")
+                if not rr:
+                    rr = fast(lambda r: True)
+                    how = "다른 차나 용도의 최고 랩" if rr else ""
+            cm, lev, num = self.map_for(me["track"]) or [], self.adv(me["car"]).lev, self.numbers()
+            brake = [A.brake_points(t["br"], cm, t["step"]) if t else [None] * len(cm) for t in (self.store.trace(r["id"]) if r else None for r in (me, rr))]
+            out = []
             for i, k in enumerate(cm):
-                a, b, q = g["agg"][i], me["corners"][i], rr["corners"][i] if rr else None
-                if not a or not b:
+                a = me["corners"][i] if i < len(me["corners"]) else None
+                b = rr["corners"][i] if rr and i < len(rr["corners"]) else None
+                if not a:
                     continue
-                d = lambda n: a.get(n)
-                sev = {}
-                for nm, key in (("in", "in_rear"), ("us", "in_us"), ("mid", "mid_us_" + k["c"]), ("out", "out_" + k["c"])):
-                    v = d(dict([("in", "rs_in"), ("us", "us_in"), ("mid", "us_mid"), ("out", "rs_out")])[nm])
-                    ok, bad = self.adv(c["car"]).lev[key]
-                    sev[nm] = None if v is None else dict(v=v, s=round(max(0, min(1.6, (v - ok) / (bad - ok))), 2), ok=ok)
-                rows.append(dict(n=k["n"], p=k["p"], c=k["c"], cn=A.CLASS_NAME[k["c"]], vmin=b["vmin"], dt=round((b["tt"] - q["tt"]) / 1000, 3) if q else None,
-                                 dv=round(b["vmin"] - q["vmin"]) if q else None, sev=sev, cs=round((a.get("cs_out") or 0), 2), spin=round(a.get("spin") or 0, 2),
-                                 lift=round(a.get("lift") or 0, 1), thr=round(a.get("thr") or 0)))
-            return dict(rows=rows, lap=me["id"], ms=me["ms"], ref=rr["id"] if rr else None, refms=rr["ms"] if rr else None, how=how if rr else None,
-                        purpose=PURPOSE[g["purpose"]], n=g["n"], refsetup=[dict(name=NAME[k], a=fmt(k, g["setup"][k]), b=fmt(k, ref["setup"][k])) for k in KEYS
-                                                                           if ref and g["setup"][k] != ref["setup"][k]] if rr else [])
+                gap = lambda n, q=0: round(a[n] - b[n], q) if b and a.get(n) is not None and b.get(n) is not None else None
+                b0, b1 = brake[0][i], brake[1][i]
+                x = dict(n=k["n"], p=k["p"], a=k["a"], b=k["b"], cn=A.CLASS_NAME[k["c"]], dt=round((a["tt"] - b["tt"]) / 1000, 3) if b else None, brake=b0,
+                         brake2=b1, dbrake=b0 - b1 if b0 and b1 else None, vmin=a["vmin"], dv=gap("vmin"), vex=a["vex"], dvex=gap("vex"), thr=a["thr"], dthr=gap("thr"), sev={})
+                for nm, f, key in (("in", "rs_in", "in_rear"), ("us", "us_in", "in_us"), ("mid", "us_mid", "mid_us_" + k["c"]), ("out", "rs_out", "out_" + k["c"])):
+                    v, (ok, bad) = a.get(f), lev[key]
+                    x["sev"][nm] = None if v is None else dict(v=round(v, 1), d=gap(f, 1), s=round(max(0, min(1.6, (v - ok) / (bad - ok))), 2))
+                x["why"] = lost(a, b, x) if b else []
+                out.append(x)
+            sets = {}
+            for r in reversed(L_):
+                k = (r["track"], r["car"], r["purpose"], r["skey"])
+                g = sets.setdefault(k, dict(n=num.get(k), car=car_name(r["car"]), purpose=PURPOSE[r["purpose"]], laps=[]))
+                g["laps"].append(dict(id=r["id"], ts=r["ts"], ms=r["ms"], why=r["why"]))
+            side = lambda r: dict(self.lap_view(r), n=num.get((r["track"], r["car"], r["purpose"], r["skey"])), car=car_name(r["car"]), purpose=PURPOSE[r["purpose"]])
+            return dict(track=me["track"], trackName=TRACKS.get(me["track"], f"트랙 {me['track']}"), rows=out, a=side(me), b=side(rr) if rr else None, how=how, lap=lap, ref=ref,
+                        sets=list(sets.values()),
+                        diff=[dict(name=NAME[k], a=fmt(k, me["setup"][k]), b=fmt(k, rr["setup"][k])) for k in KEYS if rr and me["setup"][k] != rr["setup"][k]])
 
     def history(self, track=None, car=None):
         """셋업별 기록과, 트랙마다의 요약"""
         with self.lock:
-            out, laps, maps = [], {}, {}
+            out, laps, maps, best, sec = [], {}, {}, {}, {}
             for r in self.rows:
                 if r["hidden"]:
                     continue
-                laps.setdefault((r["track"], r["car"], r["purpose"], r["skey"]), []).append(dict(ts=r["ts"], ms=r["ms"], clean=r["clean"], why=r["why"]))
+                key = (r["track"], r["car"], r["purpose"])
+                laps.setdefault((*key, r["skey"]), []).append(r)
                 m = maps.setdefault(r["track"], dict(track=r["track"], trackName=TRACKS.get(r["track"], f"트랙 {r['track']}"), laps=0, best=None, sets=set()))
                 m["laps"] += 1
                 m["ts"] = r["ts"]
                 m["sets"].add((r["car"], r["skey"]))
-                if r["clean"] and r["purpose"] == "quali" and (m["best"] is None or r["ms"] < m["best"]):
-                    m["best"] = r["ms"]
+                if r["clean"]:
+                    if r["purpose"] == "quali" and (m["best"] is None or r["ms"] < m["best"]):
+                        m["best"] = r["ms"]
+                    best[key] = min(best.get(key, r["ms"]), r["ms"])
+                    s = sectors(r)
+                    if s:
+                        sec[key] = [min(a, b) for a, b in zip(sec.get(key, s), s)]
             for key, gs in self.chains.items():
-                p = None
+                if track is not None and key[0] != track or car is not None and key[1] != car:
+                    continue
+                p, adv = None, self.adv(key[1])
                 rec = {x["skey"]: x for x in self.plans.get(key, [])}
                 for i, g in enumerate(gs):
                     b = self.brief(g)
                     nx = gs[i + 1]["setup"] if i + 1 < len(gs) else None
                     if p is not None and g["n"] and p["n"]:
-                        v = verdict(p, g, self.adv(key[1]), key[2], self.bias(key[2]))
-                        b["verdict"] = dict(state=v["state"], dlap=v["dlap"], changes=v["changes"])
+                        v = verdict(p, g, adv, key[2], self.bias(key[2]))
+                        b["verdict"] = dict(state=v["state"], dlap=v["dlap"], changes=v["changes"], rows=[r for r in v["rows"] if r["a"] is not None])
                     if g["n"]:
                         p = g
-                    b["laps"] = laps.get(g["key"], [])
+                        b["sym"] = [x for x in self.symptoms(g, key[2]) if x["sev"] > 0]
+                    b["num"] = i + 1
+                    b["laps"] = [self.lap_view(r, best.get(key), sec.get(key)) for r in reversed(laps.get(g["key"], []))]
                     x = rec.get(g["skey"])
                     b["picks"] = [dict(k=r["k"], name=r["name"], frm=r["frm"], to=r["to"], short=r.get("short") or r.get("why"), done=nx and fmt(r["k"], nx[r["k"]]) == r["to"]) for r in x["picks"]] if x else []
                     out.append(b)
             out.sort(key=lambda b: -b["ts"])
-            return dict(rows=[b for b in out if (track is None or b["track"] == track) and (car is None or b["car"] == car)],
-                        maps=sorted((dict(m, sets=len(m["sets"])) for m in maps.values()), key=lambda m: -m["ts"]))
+            return dict(rows=out, maps=sorted((dict(m, sets=len(m["sets"])) for m in maps.values()), key=lambda m: -m["ts"]))
 
     def offsets(self, car, purpose):
         """이 차에서 내가 빨랐던 셋업이 시작 셋업과 평균 얼마나 다른지"""

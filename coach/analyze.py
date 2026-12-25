@@ -226,6 +226,38 @@ def corners(s, cmap):
     return out
 
 
+def true_ends(cs, t, cmap, ms, step=5):
+    """첫 코너와 마지막 코너의 시간을 출발선(0초)과 확정된 랩타임에 맞춘다. 신호는 출발선에서 딱 끊기지 않아 최대 0.1초씩 빠진다."""
+    if not cs or len(cs) != len(cmap) or len(cs) < 2:
+        return cs
+
+    def at(x):
+        i = min(int(x / step), len(t) - 2)
+        return t[i] + (t[i + 1] - t[i]) * (x / step - i)
+    if cs[0]:
+        cs[0]["tt"] = round(at(cmap[0]["b"]))
+    if cs[-1]:
+        cs[-1]["tt"] = round(ms - at(cmap[-1]["a"]))
+    return cs
+
+
+def brake_points(br, cmap, step=5):
+    """코너마다 브레이크를 밟기 시작한 곳(정점에서 몇 m 앞). 안 밟았으면 None"""
+    out = []
+    for i, c in enumerate(cmap):
+        q, lo = min(int(c["p"] / step) + 3, len(br) - 1), int(cmap[i - 1]["p"] / step) + 4 if i else 0
+        near = max(lo, int(c["a"] / step) - 12)
+        while q > near and br[q] < .1:
+            q -= 1
+        s, gap = q if br[q] >= .1 else None, 0
+        while s is not None and q > lo and gap < 4:         # 잠깐 뗀 것은 이어진 것으로 본다
+            q -= 1
+            s, gap = (q, 0) if br[q] >= .05 else (s, gap + 1)
+        d = None if s is None else round(c["p"] - s * step)
+        out.append(d if d and d > 0 else None)
+    return out
+
+
 def braking(v, br, step=5):
     """브레이크를 끝까지 밟은 순간의 감속으로 구한 300→200km/h 제동 거리(m). 짧게만 끝까지 밟는 운전에도 맞게 고속 구간만 본다."""
     acc = []
