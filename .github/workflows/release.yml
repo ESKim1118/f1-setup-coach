@@ -1,0 +1,36 @@
+# main에 올린 코드의 버전(coach/version.py)이 새 번호면 배포 파일을 만들어 릴리스한다
+name: release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          V=$(sed -n 's/^VERSION = "\([0-9.]*\)".*/\1/p' coach/version.py)
+          test -n "$V"
+          echo "v=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" >/dev/null 2>&1; then echo "new=" >> "$GITHUB_OUTPUT"; else echo "new=1" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python tests/update.py
+      - if: steps.v.outputs.new
+        run: |
+          pip install pyinstaller==6.22.3 pillow==13.0.0
+          python build.py out
+          gh release create "v${{ steps.v.outputs.v }}" out/F1-Setup-Coach.zip --target "$GITHUB_SHA" --title "F1 셋업 코치 ${{ steps.v.outputs.v }}" --notes-file CHANGES.md

@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+out/
+내 기록/
+*.db
+starts.json
+mybest.json

@@ -1,0 +1,299 @@
+"""랩에서 코너별 움직임을 뽑는다."""
+import bisect
+import math
+
+CLASSES = ("slow", "mid", "fast")
+CLASS_NAME = {"slow": "저속", "mid": "중속", "fast": "고속"}
+
+
+def klass(v):
+    return "slow" if v < 120 else "mid" if v < 200 else "fast"
+
+
+def quant(a, q):
+    if not a:
+        return 0.0
+    a = sorted(a)
+    i = (len(a) - 1) * q
+    k = int(i)
+    return a[k] + (a[min(k + 1, len(a) - 1)] - a[k]) * (i - k)
+
+
+def median(a):
+    return quant(a, 0.5)
+
+
+def interp(xs, ys, x):
+    i = bisect.bisect_left(xs, x)
+    if i <= 0:
+        return ys[0]
+    if i >= len(xs):
+        return ys[-1]
+    a, b = xs[i - 1], xs[i]
+    return ys[i] if b == a else ys[i - 1] + (ys[i] - ys[i - 1]) * (x - a) / (b - a)
+
+
+def grid(s, length, step=5):
+    """거리 간격이 같은 표로 바꾼다(비교·그래프용)."""
+    n = int(length // step) + 1
+    d = s["d"]
+    out = {}
+    for k in ("t", "v", "th", "br", "st", "sf", "sr", "yr", "x", "z"):
+        ys, j, row = s[k], 0, []
+        for i in range(n):
+            x = i * step
+            while j < len(d) - 1 and d[j] < x:
+                j += 1
+            if j == 0:
+                row.append(ys[0] if k != "t" else ys[0] * (x / d[0] if d[0] > 0 else 1))
+            else:
+                a, b = d[j - 1], d[j]
+                f = 0 if b == a else min(1.4, max(0.0, (x - a) / (b - a)))
+                row.append(ys[j - 1] + (ys[j] - ys[j - 1]) * f)
+        out[k] = row
+    return out
+
+
+def _smooth(a, w):
+    n, out, acc = len(a), [], [0.0]
+    for x in a:
+        acc.append(acc[-1] + x)
+    for i in range(n):
+        lo, hi = max(0, i - w), min(n, i + w + 1)
+        out.append((acc[hi] - acc[lo]) / (hi - lo))
+    return out
+
+
+def curvature(g, step=5):
+    """도는 정도(1/m). 요레이트가 없으면 위치에서 구한다."""
+    if any(abs(y) > 0.05 for y in g["yr"]):
+        k = [y / max(8.0, v / 3.6) for y, v in zip(g["yr"], g["v"])]
+    elif any(g["x"]):
+        n, k = len(g["x"]), [0.0] * len(g["x"])
+        for i in range(3, n - 3):
+            ax, az = g["x"][i] - g["x"][i - 3], g["z"][i] - g["z"][i - 3]
+            bx, bz = g["x"][i + 3] - g["x"][i], g["z"][i + 3] - g["z"][i]
+            da = math.atan2(ax * bz - az * bx, ax * bx + az * bz)
+            k[i] = da / (3 * step)
+    else:
+        k = [-abs(s) * 0.02 if s < 0 else abs(s) * 0.02 for s in g["st"]]
+    return _smooth(k, 3)
+
+
+def corner_map(g, length, official=None, step=5):
+    """코너 위치와 구간. official: [(이름, 위치 비율)]. 한 번 만들면 그 트랙에서 계속 쓴다."""
+    k = curvature(g, step)
+    n = len(k)
+    ak = [min(abs(x), 0.03) for x in k]
+    v = g["v"]
+    pts = []
+    if official:
+        best = None
+        for off in range(-200, 201, 5):
+            idx = [int((f * length + off) / step) % n for _, f in official]
+            sc = sum(ak[i] ** 0.5 for i in idx) - abs(off) * 2e-4
+            if best is None or sc > best[0]:
+                best = (sc, off)
+        ps = [f * length + best[1] for _, f in official]
+        for i, (name, _) in enumerate(official):
+            lo = max(ps[i] - 70, (ps[i - 1] + ps[i]) / 2 if i else 0)
+            hi = min(ps[i] + 70, (ps[i] + ps[i + 1]) / 2 if i + 1 < len(ps) else length - 5)
+            a, b = max(0, int(lo / step)), min(n - 1, int(hi / step))
+            if b <= a:
+                continue
+            # 가장 많이 도는 곳과 가장 느린 곳을 함께 본다
+            vm = min(v[a:b + 1])
+            j = max(range(a, b + 1), key=lambda q: ak[q] / 0.01 - (v[q] - vm) / 25)
+            pts.append([name, j * step])
+    else:
+        i, num = 2, 0
+        while i < n - 2:
+            if ak[i] > 0.0022:
+                j = i
+                while j < n - 1 and ak[j] > 0.0015 and k[j] * k[i] > 0:
+                    j += 1
+                if (j - i) * step >= 25:
+                    vm = min(v[i:j + 1])
+                    q = max(range(i, j), key=lambda q: ak[q] / 0.01 - (v[q] - vm) / 25)
+                    num += 1
+                    pts.append([str(num), q * step])
+                i = j + 1
+            else:
+                i += 1
+    pts = [p for i, p in enumerate(pts) if i == 0 or p[1] - pts[i - 1][1] >= 15]
+    # 구간 경계: 다음 코너의 제동(또는 발 떼기) 시작점, 가까우면 중간
+    bounds = [0.0]
+    for (_, a), (_, b) in zip(pts, pts[1:]):
+        cut = (a + b) / 2
+        if b - a > 110:
+            q = int((b - 25) / step)
+            while q * step > a + 40 and not (g["br"][q] < 0.03 and g["th"][q] > 0.9 and ak[q] < 0.0015):
+                q -= 1
+            if q * step > a + 40:
+                cut = q * step
+        bounds.append(float(cut))
+    bounds.append(float(length))
+    out = []
+    for i, (name, p) in enumerate(pts):
+        a, b = int(max(bounds[i], p - 60) / step), int(min(bounds[i + 1], p + 60) / step)
+        vm = min(v[a:b + 1] or [v[min(n - 1, int(p / step))]])
+        out.append(dict(n=name, p=float(p), a=bounds[i], b=bounds[i + 1], c=klass(vm), v=round(vm),
+                        dir=1 if k[min(n - 1, int(p / step))] > 0 else -1))
+    return out
+
+
+def steer_sign(s):
+    """조향과 회전 방향의 부호 관계."""
+    a = sum(x * y for x, y, v in zip(s["st"], s["yr"], s["v"]) if v > 60)
+    return 1 if a >= 0 else -1
+
+
+def yaw_sign(s, cmap):
+    """요 각속도의 부호가 코너 방향(dir)과 같은지(+1) 반대인지(-1)"""
+    d, y, t = s["d"], s["yr"], 0.0
+    for c in cmap:
+        q = min(bisect.bisect_left(d, c["p"]), len(d) - 1)
+        t += y[q] * c["dir"]
+    return 1 if t >= 0 else -1
+
+
+def corners(s, cmap):
+    """코너마다 진입/중간/탈출 수치. s는 원래 간격 그대로의 신호."""
+    d, t, v, th, br, st = (s[k] for k in ("d", "t", "v", "th", "br", "st"))
+    af, ar = [abs(x) for x in s["sf"]], [abs(x) for x in s["sr"]]
+    has = any(x > 0.3 for x in ar)
+    sg = steer_sign(s)
+    ys = yaw_sign(s, cmap)
+    out = []
+    for c in cmap:
+        i0, i1 = bisect.bisect_left(d, c["a"]), bisect.bisect_left(d, c["b"])
+        i1 = min(i1, len(d) - 1)
+        if i1 - i0 < 4:
+            out.append(None)
+            continue
+        lo, hi = bisect.bisect_left(d, max(c["a"], c["p"] - 60)), bisect.bisect_left(d, min(c["b"], c["p"] + 60))
+        lo, hi = min(lo, i1 - 1), max(min(hi, i1), min(lo, i1 - 1) + 1)
+        ap = min(range(lo, hi), key=lambda q: v[q] + abs(d[q] - c["p"]) * 0.03)
+        r = dict(tt=round(interp(d, t, c["b"]) - interp(d, t, c["a"])), vmin=round(v[ap]),
+                 vex=round(interp(d, v, min(c["b"], d[ap] + 80))), vend=v[i1])
+        dt = [(t[q + 1] - t[q]) / 1000 for q in range(i0, i1)] + [0.0]
+        dt = [min(0.1, max(0.0, x)) for x in dt]
+        ent = [q for q in range(i0, ap + 1) if abs(st[q]) > 0.05 and d[ap] - d[q] < 110 and th[q] < 0.95]
+        mid = [q for q in range(i0, i1 + 1) if abs(d[q] - d[ap]) <= 14]
+        ex = []
+        q = ap
+        while q <= i1 and d[q] - d[ap] < 170:
+            if br[q] > 0.05 and d[q] - d[ap] > 15:
+                break
+            ex.append(q)
+            if th[q] > 0.95 and abs(st[q]) < 0.03 and d[q] - d[ap] > 25:
+                break
+            q += 1
+        pw = [q for q in ex if th[q] > 0.15] or ex
+        if has:
+            slow = [q for q in ent + mid + pw if v[q] > 35]
+            ok = set(slow)
+            E = [q for q in ent if q in ok]
+            M = [q for q in mid if q in ok]
+            X = [q for q in pw if q in ok]
+            r["us_in"] = round(median([af[q] - ar[q] for q in E]), 2) if len(E) > 3 else None
+            r["rs_in"] = round(quant([ar[q] for q in E], .93), 2) if len(E) > 3 else None
+            r["us_mid"] = round(median([af[q] - ar[q] for q in M]), 2) if len(M) > 2 else None
+            r["rs_out"] = round(quant([ar[q] for q in X], .93), 2) if len(X) > 3 else None
+            r["ov_out"] = round(sum(dt[q - i0] for q in X if ar[q] - af[q] > 1.5), 3)
+            # 카운터 스티어: 차가 코너 방향으로 도는데(yr) 핸들은 반대이고, 뒤가 앞보다 확실히 더 미끄러질 때만
+            cs = lambda q: (st[q] * s["yr"][q] * sg < 0 and abs(s["yr"][q]) > .15 and abs(st[q]) > .02
+                            and ar[q] > 4.5 and ar[q] > af[q] + 1 and s["yr"][q] * c["dir"] * ys > 0)
+            r["cs_in"] = round(sum(dt[q - i0] for q in E if cs(q)), 3)
+            r["cs_out"] = round(sum(dt[q - i0] for q in X if cs(q)), 3)
+            r["spin"] = round(sum(dt[q - i0] for q in X if s["wr"][q] > 0.15), 3)
+            r["lockF"] = round(sum(dt[q - i0] for q in range(i0, ap + 1) if br[q] > .2 and s["wf"][q] < -0.25), 3)
+            r["lockR"] = round(sum(dt[q - i0] for q in range(i0, ap + 1) if br[q] > .2 and s["wr"][q] < -0.25), 3)
+        full = next((q for q in range(ap, i1 + 1) if th[q] > .9), i1)
+        r["thr"] = round(d[full] - d[ap])
+        lifts, peak = 0, 0.0
+        for q in range(ap, i1):
+            if br[q] > .05:
+                break
+            if d[q] > c["b"] - 40:
+                break
+            peak = max(peak, th[q])
+            if peak > .5 and th[q] < peak - .25:
+                lifts += 1
+                peak = th[q]
+        r["lift"] = lifts
+        out.append(r)
+    return out
+
+
+def braking(v, br, step=5):
+    """브레이크를 끝까지 밟은 순간의 감속으로 구한 300→200km/h 제동 거리(m). 짧게만 끝까지 밟는 운전에도 맞게 고속 구간만 본다."""
+    acc = []
+    for i in range(1, len(v) - 1):
+        if min(br[i - 1], br[i], br[i + 1]) >= .85 and 195 <= v[i] <= 310:
+            a = ((v[i - 1] / 3.6) ** 2 - (v[i + 1] / 3.6) ** 2) / (4 * step)
+            if a > 5:
+                acc.append(a)
+    if len(acc) < 6:
+        return None
+    acc.sort()
+    k = len(acc) // 6                                  # 양 끝의 튀는 값은 뺀다
+    acc = acc[k:len(acc) - k]
+    return round(((300 / 3.6) ** 2 - (200 / 3.6) ** 2) / 2 / (sum(acc) / len(acc)), 1)
+
+
+def summarize(s, cs, cmap):
+    """랩 전체 수치."""
+    r = dict(vmax=max(s["v"]), tf=round(sum(s["tf"]) / len(s["tf"]), 1), tr=round(sum(s["tr"]) / len(s["tr"]), 1))
+    for k in ("spin", "lockF", "lockR", "cs_out", "cs_in"):
+        r[k] = round(sum(c.get(k, 0) or 0 for c in cs if c), 3)
+    r["lift"] = sum(c["lift"] for c in cs if c)
+    return r
+
+
+def aggregate(laps, cmap):
+    """같은 셋업으로 달린 여러 랩을 코너별 중앙값으로 합친다. laps: [코너 목록]"""
+    out = []
+    for i, c in enumerate(cmap):
+        rows = [L[i] for L in laps if i < len(L) and L[i]]
+        if not rows:
+            out.append(None)
+            continue
+        r = {}
+        for k in rows[0].keys() | rows[-1].keys():
+            v = [x[k] for x in rows if x.get(k) is not None]
+            r[k] = (sum(v) / len(v) if k in ("ov_out", "cs_in", "cs_out", "spin", "lockF", "lockR", "lift") else median(v)) if v else None
+        out.append(r)
+    return out
+
+
+def metrics(agg, cmap, sums, wear=None):
+    """학습과 추천에 쓰는 대표 수치."""
+    m = {}
+
+    def mean(key, cls, pick=None):
+        v = [a[key] for a, c in zip(agg, cmap) if a and a.get(key) is not None and c["c"] in cls]
+        if not v:
+            return None
+        v.sort(reverse=True)
+        top = v[:max(1, (len(v) + 1) // 2)] if pick == "top" else v      # 문제 코너 위주
+        return sum(top) / len(top)
+
+    for c in CLASSES:
+        m["out_" + c] = mean("rs_out", (c,), "top")
+    m["in_rear"] = mean("rs_in", CLASSES, "top")
+    m["in_us"] = mean("us_in", CLASSES, "top")
+    m["mid_us_slow"] = mean("us_mid", ("slow",), "top")
+    m["mid_us_mid"] = mean("us_mid", ("mid",), "top")
+    m["mid_us_fast"] = mean("us_mid", ("fast",), "top")
+    for k in ("spin", "lockF", "lockR", "tf", "tr"):
+        v = [x[k] for x in sums if x.get(k) is not None]
+        m[k] = sum(v) / len(v) if v else None
+    for k in ("vmax", "brk"):                          # 앞차 뒤에 붙은 랩 같은 튀는 값에 안 흔들리게 중앙값
+        v = [x[k] for x in sums if x.get(k) is not None]
+        m[k] = median(v) if v else None
+    if m["vmax"]:
+        m["top"] = -m["vmax"]                          # 다른 수치처럼 작을수록 좋게
+    if wear:
+        m["wearF"], m["wearR"] = wear
+    return {k: round(v, 3) for k, v in m.items() if v is not None}
