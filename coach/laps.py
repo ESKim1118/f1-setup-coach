@@ -6,7 +6,8 @@ from . import packets as P
 from .const import KEYS, QUALI, RACE
 
 DEG = math.degrees
-FIELDS = ("d", "t", "v", "th", "br", "st", "g", "sf", "sr", "wr", "wf", "yr", "x", "z", "tf", "tr")
+FIELDS = ("d", "t", "v", "th", "br", "st", "g", "sf", "sr", "wr", "wf", "yr", "x", "z", "tf", "tr",
+          "y", "gl", "gg", "gv", "sm", "lf", "lr", "fh", "rh")  # 높이(m), 가속도 센서(g), 직선 모드, 앞뒤 바퀴 하중(N), 앞뒤 차고(mm)
 
 
 class Lap:
@@ -57,10 +58,12 @@ class Session:
         self.stat = {}
         self.wear = None
         self.wing = 0
+        self.open = False             # 액티브 윙이 직선 모드인지
         self.lap = None
         self.wait = None              # 랩타임이 확정되기를 기다리는 랩
         self.frame = None
         self.buf = {}
+        self.has = set()              # 이 세션에 온 적이 있는 센서 신호
         self.last_ms = 0
         self.prev_last = 0
 
@@ -126,6 +129,8 @@ class Recorder:
                     self.on_setup(s, v)
             else:
                 s.setup = v
+        elif h.id == 16:
+            s.open = P.wing(d, me)
         elif h.id == 7:
             s.stat = P.status(d, me)
         elif h.id == 10:
@@ -192,17 +197,25 @@ class Recorder:
             lap.bb[st["bb"]] = lap.bb.get(st["bb"], 0) + 1
         lap.wear1 = s.wear or lap.wear1
         lap.wing = max(lap.wing, s.wing)
+        if T["br"] > .05:                               # 게임은 브레이크를 밟으면 직선 모드를 닫는다. 닫혔다는 신호를 놓쳐도 열린 채로 두지 않는다
+            s.open = False
         ex, mo = b.get("ex"), b.get("mo")
+        s.has |= {k for k in ("ex", "mo") if k in b}
+        if any(k not in b for k in s.has):              # 오던 신호가 이 순간만 빠졌다. 0으로 적지 않고 건너뛴다
+            return
         r = dict(d=L["ld"], t=L["cur"], v=T["v"], th=T["th"], br=T["br"], st=T["st"], g=T["g"],
                  tf=(T["surf"][2] + T["surf"][3]) / 2, tr=(T["surf"][0] + T["surf"][1]) / 2,
-                 x=mo["x"] if mo else 0.0, z=mo["z"] if mo else 0.0)
+                 x=mo["x"] if mo else 0.0, z=mo["z"] if mo else 0.0, sm=float(s.open))
+        for k in ("y", "gl", "gg", "gv"):
+            r[k] = mo[k] if mo else 0.0
         if ex:
-            sa, sr = ex["sa"], ex["sr"]
+            sa, sr, fz = ex["sa"], ex["sr"], ex["fz"]
+            r.update(lf=fz[2] + fz[3], lr=fz[0] + fz[1], fh=ex["fh"] * 1000, rh=ex["rh"] * 1000)
             r.update(sf=DEG((sa[2] + sa[3]) / 2), sr=DEG((sa[0] + sa[1]) / 2),
                      wr=max(sr[0], sr[1]) if T["br"] < 0.05 else min(sr[0], sr[1]),
                      wf=min(sr[2], sr[3]), yr=ex["yr"])
         else:
-            r.update(sf=0.0, sr=0.0, wr=0.0, wf=0.0, yr=0.0)
+            r.update(sf=0.0, sr=0.0, wr=0.0, wf=0.0, yr=0.0, lf=0.0, lr=0.0, fh=0.0, rh=0.0)
         lap.add(r)
 
     def _begin(self, s, num):

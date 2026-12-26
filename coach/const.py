@@ -47,13 +47,19 @@ RACE = {15, 16, 17}
 
 
 def car_key(team, equal):
-    """이퀄이면 모든 차가 같으므로 하나로 묶는다."""
-    return "EQ" if equal else str(team)
+    """이퀄이면 모든 차가 같으므로 하나로 묶는다. 시즌이 다르면 다른 차라서 나눈다"""
+    if not equal:
+        return str(team)
+    return "EQ" if team is None or min(TEAMS) <= team <= max(TEAMS) else "EQ25" if team < min(TEAMS) else "EQ27"
+
+
+def is_eq(key):
+    return key[:2] == "EQ"
 
 
 def car_name(key):
-    if key == "EQ":
-        return "이퀄"
+    if is_eq(key):
+        return "이퀄" + (f" (20{key[2:]} 시즌)" if key[2:] else "")
     return "논이퀄 " + TEAMS.get(int(key), f"팀 {key}")
 
 

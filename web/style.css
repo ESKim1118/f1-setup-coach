@@ -63,6 +63,12 @@ h3{font-size:.88rem;font-weight:600;color:var(--soft);margin:14px 0 6px}
 .meta{display:flex;flex-wrap:wrap;gap:5px 16px;margin-top:7px;font-size:.87rem;color:var(--soft);align-items:center}
 .eff b{font-weight:600;color:var(--text)}
 .link{border:0;background:none;padding:2px 0;color:var(--accent);font-size:.87rem;text-decoration:underline;text-underline-offset:3px}
+.sure{display:flex;flex-wrap:wrap;gap:3px 16px;font-size:.88rem;color:var(--soft)}
+.sure b{color:var(--text);font-weight:600}
+.conf{display:inline-flex;align-items:center;gap:3px;color:var(--text);font-weight:600}
+.conf i{width:8px;height:8px;border-radius:50%;border:1.5px solid var(--faint)}
+.conf i:last-of-type{margin-right:4px}
+.conf.c0 i:first-of-type,.conf.c1 i:not(:last-of-type),.conf.c2 i{background:var(--accent);border-color:var(--accent)}
 .big{font-size:1.25rem;font-weight:600;margin:8px 0 4px}
 .badge{display:inline-flex;align-items:center;gap:6px;font-size:.87rem;font-weight:600;white-space:nowrap}
 .badge::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--faint)}
@@ -149,7 +155,7 @@ svg.ch .ln{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
 .turns button{border:1px solid var(--line2);background:none;border-radius:7px;padding:4px 10px;font-size:.88rem;color:var(--soft)}
 .turns button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
 .filters.two{margin:10px 0 6px}.filters.two label{flex:1 1 260px;max-width:420px}
-.spots{gap:0 28px}.spots .mini td{padding-right:14px}
+.spots{gap:0 28px}.spots .mini td{padding-right:14px}.spots .mini td:first-child{white-space:nowrap}.cause{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:0 28px}.cause .mini td{padding-right:10px}.cause .mini td:last-child{padding-right:0}.cause .mini td>div{font-size:.88rem}.spots small{display:block;color:var(--soft);font-size:.86rem}.spots table+.hint{margin-top:6px}
 .laps td,.laps th,.pair td,.pair th,.cor td,.cor th{white-space:nowrap;padding-right:18px}.laps .num+:not(.num),.pair .num+:not(.num){padding-left:0}
 tr.dim b{font-weight:400}tr.dim .link{color:var(--accent)}
 .db{position:relative;display:inline-block;width:110px;height:8px;background:linear-gradient(var(--line2),var(--line2)) center/1px 100% no-repeat}
@@ -159,6 +165,8 @@ tr.dim b{font-weight:400}tr.dim .link{color:var(--accent)}
 .set{display:grid;gap:6px;padding:14px 0;border-top:1px solid var(--line)}
 .set:first-of-type{border-top:0}
 .set.row{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 16px}
+.set.row>.wide{grid-column:1/-1}
+@media (max-width:520px){.set.row.slide{grid-template-columns:minmax(0,1fr)}}
 .btns{display:flex;gap:8px;flex-wrap:wrap}
 .rng{display:flex;gap:12px;align-items:center;font-size:.9rem;color:var(--soft)}
 input[type=range]{flex:1;max-width:340px;accent-color:var(--accent)}

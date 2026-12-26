@@ -83,14 +83,21 @@ def participant(d, car):
 
 
 def motion(d, car):
+    """자리와 가속도 센서(g). gv는 평평한 길에서 0, 눌리는 곳에서 +"""
     o = 29 + 54 * car
     x, y, z = struct.unpack_from("<3f", d, o)
-    return dict(x=x, z=z, lat=struct.unpack_from("<h", d, o + 36)[0] / 1000)
+    gl, gg, gv = struct.unpack_from("<3h", d, o + 36)
+    return dict(x=x, y=y, z=z, gl=gl / 1000, gg=gg / 1000, gv=gv / 1000)
 
 
 def motion_ex(d):
     f = _EX.unpack_from(d, 29)
-    return dict(sr=f[16:20], sa=f[20:24], yr=f[37], fh=f[47], rh=f[48])
+    return dict(sr=f[16:20], sa=f[20:24], yr=f[37], fz=f[43:47], fh=f[47], rh=f[48])
+
+
+def wing(d, car):
+    """액티브 윙이 지금 직선 모드인지. 바퀴 하중이 바뀌는 순간과 정확히 맞는다"""
+    return d[29 + 10 * car] == 1
 
 
 def time_trial(d):

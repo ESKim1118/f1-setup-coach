@@ -10,7 +10,7 @@ for x, y in ((48, 168), (208, 128)): d.ellipse((x - 10, y - 10, x + 10, y + 10),
 ico = os.path.join(out, "icon.ico"); im.save(ico, sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
 S = os.pathsep
 subprocess.check_call([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--noconsole", "--log-level", "WARN", "--name", NAME, "--icon", ico,
-    "--add-data", os.path.join(here, "web") + S + "web", "--add-data", os.path.join(here, "data", "corners.json") + S + "data",
+    "--add-data", os.path.join(here, "web") + S + "web", *[x for f in sorted(os.listdir(os.path.join(here, "data"))) if f in ("corners.json", "roads.json") or f.startswith("car") for x in ("--add-data", os.path.join(here, "data", f) + S + "data")],
     "--exclude-module", "tkinter", "--exclude-module", "PIL", "--distpath", os.path.join(out, "dist"), "--workpath", os.path.join(out, "work"), "--specpath", out, os.path.join(here, "main.py")])
 app = os.path.join(out, "dist", NAME)
 with open(os.path.join(here, "설명서.txt"), encoding="utf-8") as f, open(os.path.join(app, "설명서.txt"), "w", encoding="utf-8-sig", newline="\r\n") as g: g.write(f.read())

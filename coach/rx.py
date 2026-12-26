@@ -119,7 +119,7 @@ class Receiver(threading.Thread):
             elif p not in self.socks:
                 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 try:
-                    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 21)
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 23)
                     s.bind((HOST, p))
                     s.setblocking(False)
                     self.socks[p] = s

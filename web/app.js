@@ -8,7 +8,7 @@ const when = t => { const d = new Date(t * 1000); return `${d.getMonth() + 1}/${
 const get = async u => { const r = await fetch(u); if (!r.ok) throw new Error(r.status); return r.json(); };
 const post = a => fetch("/api/act", {method: "POST", headers: {"Content-Type": "application/json", "X-Coach": "1"}, body: JSON.stringify(a)}).then(r => r.json());
 let S = null, tab = "coach", purpose = "auto", drawn = "", dead = false;
-let hist = "", at = null, F = {track: null, car: ""}, B = {track: null, car: null, purpose: null}, C = {lap: null, ref: null}, zoom = null, turn = 0, back = 0, LC = null, kind = "", going = false;
+let hist = "", at = null, F = {track: null, car: ""}, B = {track: null, car: null, purpose: null}, C = {lap: null, ref: null}, zoom = null, turn = 0, back = 0, LC = null, kind = "", going = false, fail = false;
 const sub = {history: "list", style: "me"}, open = new Set();
 const q = () => purpose === "auto" ? "" : "purpose=" + purpose;
 const TEAMS = [["EQ","이퀄"],["476","메르세데스"],["477","페라리"],["478","레드불"],["479","윌리엄스"],["480","애스턴마틴"],["481","알핀"],["482","RB"],["483","하스"],["484","맥라렌"],["485","아우디"],["486","캐딜락"]];
@@ -16,6 +16,7 @@ const TRACKS = [[0,"호주 멜버른"],[2,"중국 상하이"],[13,"일본 스즈
 const en = k => (S.params.find(p => p.k === k) || {}).en || "";
 const lv = s => s <= 0 ? ["좋음", "m0"] : s < .35 ? ["조금", "m1"] : s < .8 ? ["꽤 있음", "m2"] : ["심함", "m3"];
 const WORD = {good: "좋아짐", bad: "나빠짐", same: "비슷"};
+const word = v => v.state === "same" && v.dlap != null && Math.abs(v.dlap) >= .1 ? "확실하지 않음" : WORD[v.state];      // 랩타임은 달라졌지만 셋업 덕분인지 알 수 없을 때
 const arrow = r => `${esc(r.frm)} → <b>${esc(r.to)}</b>`, chg = L => L.map(r => `${esc(r.name)} ${esc(r.frm)}→${esc(r.to)}`).join(", ");
 const seg = (id, L, cur, label) => `<div class="seg" data-seg="${id}" role="group" aria-label="${label}">${L.map(([v, n]) => `<button data-v="${v}" aria-pressed="${String(v) === String(cur)}">${n}</button>`).join("")}</div>`;
 const fold = (id, name, body, c = "") => `<details class="fold ${c}" data-fold="${esc(id)}"${open.has(id) ? " open" : ""}><summary>${name}</summary>${body}</details>`;
@@ -29,13 +30,14 @@ async function tick() {
   try {
     const n = await get("/api/state?" + q());
     if (S && S.build !== n.build) return location.reload();
+    if (going && miss > 2) { going = false; fail = true; }      // 꺼졌다가 같은 버전으로 돌아왔다: 바꾸지 못했다
     S = n; lost(false); head();
     if (S.view && S.view.track !== at) {                // 트랙이 바뀌면 기록도 그 트랙으로
       if (at != null) { F = {track: null, car: ""}; B = {track: null, car: null, purpose: null}; C = {lap: null, ref: null}; zoom = null; if (tab === "history" && sub.history === "starts") starts(); }
       at = S.view.track;
     }
     if (tab === "coach") coach(); else if (tab === "settings") live();
-    else if (tab === "history" && sub.history === "corners") corners(false); else if (tab === "history" && sub.history === "list" && hist && hist !== histKey()) history();
+    else if (tab === "history" && sub.history === "corners") corners(false); else if (tab === "history" && sub.history === "list" && hist && hist !== histKey()) history(true);
   }
   catch (e) { lost(true); }
 }
@@ -56,38 +58,60 @@ function head() {
   if (r.bad) h = `<b>게임의 UDP Format을 2026으로 바꿔 주세요</b><p>지금은 ${esc(r.bad)}입니다. 게임 설정 → Telemetry Settings에 있습니다.</p>`;
   else if (!r.open.length) h = `<b>다른 프로그램이 UDP 포트를 쓰고 있습니다</b><p>${Object.entries(r.blocked).map(([p, n]) => `${esc(p)}번: ${esc(n)}`).join(", ")}. 그 프로그램을 끄거나 설정에서 포트를 바꿔 주세요.</p>`;
   else if (!on && r.game) h = `<b>게임 신호가 오지 않습니다</b><p>게임 설정 → Telemetry Settings: UDP Telemetry On, IP 127.0.0.1, Port ${S.prefs.udp || 20777}, Format 2026. 메뉴나 일시정지 중이면 정상입니다.</p>`;
-  if (u.ready || u.newer) h += `<p class="up"><b>새 버전 ${esc(u.ready || u.latest)}</b><button class="btn go" data-update="1"${going ? " disabled" : ""}>${going ? "바꾸는 중" : "지금 업데이트"}</button></p>`;
+  if (u.ready || u.newer) h += `<p class="up"><b>새 버전 ${esc(u.ready || u.latest)}</b><button class="btn go" data-update="1"${going ? " disabled" : ""}>${going ? "바꾸는 중" : "지금 업데이트"}</button></p>${fail ? "<p>업데이트하지 못했습니다. 잠시 뒤 다시 눌러 주세요.</p>" : ""}`;
   a.hidden = !h; if (a.dataset.h !== h) { a.innerHTML = h; a.dataset.h = h; }
 }
 
 // ---- 셋업 상태(추천 화면과 기록 카드가 같이 쓴다)
 const tiles = L => `<div class="tile">${L.filter(x => x[1] != null && x[1] !== "").map(([n, v]) => `<div><span>${n}</span><b>${v}</b></div>`).join("")}</div>`;
 const syms = L => L.length ? L.map(x => { const [w, m] = lv(x.sev); return `<div class="sym"><div class="r"><span>${esc(x.name)}</span><span class="lv">${w}</span></div><div class="meter"><i class="${m}" style="width:${Math.max(6, Math.min(100, x.sev / 1.2 * 100))}%"></i></div>${x.corners.length ? `<small>${x.corners.map(c => "T" + esc(c.n)).join(", ")}</small>` : ""}</div>`; }).join("") : `<p class="hint">큰 문제가 없습니다.</p>`;
-const result = L => `<table><tbody>${L.map(r => `<tr><td>${esc(r.name)}</td><td class="num">${dec(r.a)}${esc(r.unit)} → ${dec(r.b)}${esc(r.unit)}</td><td class="dim">${r.good ? "좋아짐" : "나빠짐"}</td></tr>`).join("")}</tbody></table>`;
+const amt = (x, u) => (u === "초" ? x.toFixed(2) : dec(x)) + esc(u);
+const result = (L, clean) => `<table><tbody>${L.map(r => `<tr><td>${esc(r.name)}</td><td class="num">${amt(r.a, r.unit)} → ${amt(r.b, r.unit)}</td><td class="dim">${r.good ? "좋아짐" : "나빠짐"}</td></tr>`).join("")}</tbody></table>${clean && L.some(r => r.unit === "°") ? `<p class="hint">미끄러짐은 운전 차이를 뺀 값입니다.</p>` : ""}`;
+// 코너마다 셋업 문제인지 운전 문제인지
+const turns = L => L.map(n => "T" + esc(n)).join(", ");
+const causes = c => {
+  const top = c.setup.slice(0, 5), rest = c.setup.slice(5), tb = (L, f) => `<table class="mini"><tbody>${L.map(x => `<tr><td><b>T${esc(x.n)}</b> <span class="dim">${esc(x.cn)}</span></td>${f(x)}</tr>`).join("")}</tbody></table>`;
+  const often = x => (x.hit === x.of ? (x.of > 1 ? "매 랩" : "이번 랩") : `${x.of}랩 중 ${x.hit}랩`) + (x.only ? ", 이 셋업에서만" : x.also ? ", 다른 셋업에서도" : "");
+  return `<div class="cause spots"><div><h3>셋업 문제</h3>${top.length ? tb(top, x => `<td>${esc(x.name)}<small>${often(x)}</small></td>`) + (rest.length ? `<p class="hint">그 밖에 ${turns(rest.map(x => x.n))}</p>` : "") : `<p class="hint">${c.need ? "랩이 더 필요합니다." : "없음"}</p>`}</div>
+    <div><h3>운전 문제</h3>${c.need ? `<p class="hint">이 셋업으로 ${c.need}랩 더 달리면 나옵니다.</p>` : c.drive.length ? tb(c.drive, x => `<td class="num"><b>${x.d.toFixed(2)}초</b></td><td>${x.why.map(w => `<div>${esc(w)}</div>`).join("")}</td>`) + `<p class="hint">내 가장 빠른 통과보다 보통 랩이 잃는 시간입니다.</p>` : `<p class="hint">없음</p>`}${c.gain >= .05 ? `<p class="hint">가장 빠른 통과만 이으면 <b>${clock(c.ideal)}</b> (최고 랩보다 ${c.gain.toFixed(2)}초 빠름)</p>` : ""}</div></div>`;
+};
 const lapBtn = id => `<button class="link" data-lap="${id}">코너 비교</button>`;
 
 // ---- 추천
-const pickRow = r => `<div class="pick"><div class="top"><div class="nm">${esc(r.name)}<span class="en">${esc(en(r.k))}</span><small>${esc(r.short || r.why)}</small></div><div class="chg"><s>${esc(r.frm)}</s><i>→</i>${esc(r.to)}</div></div>
-  ${r.now != null ? `<span class="now ${r.done ? "ok" : ""}">${r.done ? "바꿨음" : r.now === r.frm ? "아직" : `지금 ${esc(r.now)}`}</span>` : ""}${fold("why" + r.k, "이유", `<p>${esc(r.why)}</p><div class="meta">${r.eff.map(e => `<span class="eff">${e.good ? "예상" : "대신"} ${esc(e.name)} <b>${sgn(e.d, 2)}${esc(e.unit)}</b></span>`).join("")}<span>근거: ${esc(r.src)}</span>${r.back ? "" : `<button class="link" data-skip="${esc(r.k)}">이 항목은 빼기</button>`}</div>`, "why")}</div>`;
+const SURE = ["낮음", "보통", "높음"];
+const sure = r => r.conf == null ? "" : `<p class="sure"><span class="conf c${r.conf}"><i></i><i></i><i></i>확신 ${SURE[r.conf]}</span>${r.lap != null && Math.abs(r.lap) >= .01 ? `<span>예상 <b>${sgn(r.lap, 2)}초</b></span>` : ""}</p>`;
+const pickRow = r => `<div class="pick"><div class="top"><div class="nm">${esc(r.name)}<span class="en">${esc(en(r.k))}</span><small>${esc(r.short || r.why)}${(r.at || []).length ? ` (${turns(r.at.slice(0, 4))})` : ""}</small></div><div class="chg"><s>${esc(r.frm)}</s><i>→</i>${esc(r.to)}</div></div>
+  ${sure(r)}${r.later ? `<span class="now">레이스 때 쓸 값</span>` : r.now != null ? `<span class="now ${r.done ? "ok" : ""}">${r.done ? "바꿨음" : r.now === r.frm ? "아직" : `지금 ${esc(r.now)}`}</span>` : ""}${fold("why" + r.k + (r.part || ""), "이유", `<p>${esc(r.why)}</p>${r.conf_why ? `<p class="hint">${esc(r.conf_why)}</p>` : ""}<div class="meta">${r.eff.map(e => `<span class="eff">${e.good ? "예상" : "대신"} ${esc(e.name)} <b>${sgn(e.d, 2)}${esc(e.unit)}</b></span>`).join("")}<span>근거: ${esc(r.src)}</span>${r.back ? "" : `<button class="link" data-skip="${esc(r.k)}">이 항목은 빼기</button>`}</div>`, "why")}</div>`;
+// 파크페르메: 레이스 기준을 먼저, 퀄리 때만 바꿀 값은 따로 보여 준다
+const parts = (L, a = {}) => {
+  if (!L.some(r => r.part)) return L.map(pickRow).join("");
+  const R = L.filter(r => r.part !== "quali"), Q = L.filter(r => r.part === "quali"), t = x => x && x.d <= -.02 ? ` <span class="dim">${sgn(x.d, 2)}초 (±${x.sd.toFixed(2)})</span>` : "";
+  return `<h3>레이스 기준${t(a.lap)}${a.raceBy === "quali" ? ` <span class="dim">퀄리 주행으로 계산</span>` : ""}</h3>${R.map(pickRow).join("") || `<p class="hint">바꿀 것이 없습니다.</p>`}`
+    + (Q.length ? `<h3>퀄리 때만${t(a.qlap)}</h3>${Q.map(pickRow).join("")}` : "");
+};
 const big = (t, h = "") => `<p class="big">${t}</p>${h ? `<p class="hint">${h}</p>` : ""}`;
 
 function coach() {
-  const key = [S.ver, S.view && S.view.skey, purpose, S.view && S.view.live, S.view && S.view.purpose, S.view && S.view.off, S.view && S.view.track].join();
+  const key = [S.ver, S.view && S.view.skey, purpose, S.view && S.view.live, S.view && S.view.purpose, S.view && S.view.off, S.view && S.view.track, S.advice && S.advice.note, S.advice && S.advice.left].join();
   if (key === drawn) return; drawn = key;
   if (!S.view) {
     main.innerHTML = `<section class="card"><h2>시작하기</h2><ol class="how"><li>게임 설정 → Telemetry Settings → <b>UDP Telemetry On</b></li><li>쓰던 셋업으로 <b>2~3랩</b> 달리기</li><li>여기 나온 대로 바꾸고 다시 달리기</li></ol></section>`; return;
   }
   const a = S.advice, v = S.view, P = a.plan, R = a.verdict, need = v.purpose === "quali" ? "2~3랩" : "3~4랩", fe = new Set(a.feels || []);
   let c;
-  if (a.state === "plan") c = P.rows.length ? `<p class="hint">${P.done === P.rows.length ? `다 바꿨습니다. ${need} 달리면 결과가 나옵니다.` : `${P.rows.length}개 중 ${P.done}개 바꿈`}</p>${P.rows.map(pickRow).join("")}${P.other.length ? `<p class="note">추천에 없던 변경: ${P.other.map(r => `${esc(r.name)} ${esc(r.frm)}→${esc(r.now)}`).join(", ")}</p>` : ""}` : big(`${need} 달려 주세요`, "바꾼 셋업의 결과를 비교합니다.");
+  if (a.state === "plan") c = P.rows.length ? `<p class="hint">${P.done === P.need ? `다 바꿨습니다. ${need} 달리면 결과가 나옵니다.` : `${P.need}개 중 ${P.done}개 바꿈`}</p>${parts(P.rows, a)}${P.other.length ? `<p class="note">추천에 없던 변경: ${P.other.map(r => `${esc(r.name)} ${esc(r.frm)}→${esc(r.now)}`).join(", ")}</p>` : ""}` : big(`${need} 달려 주세요`, "바꾼 셋업의 결과를 비교합니다.");
   else if (!v.setup) c = big("차고에 들어가면 시작합니다");
-  else if (a.state === "wait") c = big(`이 셋업으로 ${need} 달려 주세요`) + (P ? `<h3>지난 추천 <span class="dim">${when(P.ts)}</span></h3><table class="mini"><tbody>${P.rows.map(r => `<tr><td>${esc(r.name)}</td><td class="num">${arrow(r)}</td><td class="dim">지금 ${esc(r.now)}</td></tr>`).join("")}</tbody></table>` : "");
+  else if (a.state === "wait") c = big(`이 셋업으로 ${need} 달려 주세요`) + (P ? `<h3>지난 추천 <span class="dim">${when(P.ts)}</span></h3><table class="mini"><tbody>${P.rows.map(r => `<tr><td>${esc(r.name)}${r.part === "quali" ? ` <span class="dim">퀄리 때만</span>` : ""}</td><td class="num">${arrow(r)}</td><td class="dim">${r.later ? "레이스 때" : `지금 ${esc(r.now)}`}</td></tr>`).join("")}</tbody></table>` : "");
+  else if (a.state === "calc") c = a.left ? big("지난 랩을 다시 계산하고 있습니다", `${a.left}랩 남았습니다. 끝나면 추천이 나옵니다.`) : big("방금 달린 랩을 계산하고 있습니다", "몇 초면 끝납니다.");
   else if (a.state === "good") c = big("좋은 셋업으로 기억했습니다");
-  else if (a.state === "ok") c = big("바꿀 것이 없습니다", fe.size ? "다른 느낌을 골라 보세요." : "불편한 곳이 있으면 느낌을 골라 주세요.");
-  else c = `<p class="hint">${a.state === "revert" ? "방금 변경이 더 나빴습니다. 되돌리고" : "이렇게 바꾸고"} ${need} 달려 주세요.</p>${a.picks.map(pickRow).join("")}`;
-  if (v.off) c = `<p class="note off">레이스는 기록하지 않습니다.${S.run ? " 아래는 마지막 퀄리의 추천입니다." : ""}</p>` + (a.state === "wait" ? "" : c);
+  else if (a.hold) c = big("셋업은 그대로 두세요", "셋업 문제로 보이는 코너가 없습니다. 아래의 운전 문제부터 고쳐 보세요.");
+  else if (a.state === "ok") c = big("바꿀 것이 없습니다", fe.size ? "다른 느낌을 골라 보세요." : S.cause && S.cause.setup && S.cause.setup.length ? "아래 셋업 문제는 고쳐도 효과가 작거나 다른 곳이 나빠집니다. 불편하면 느낌을 골라 주세요." : "불편한 곳이 있으면 느낌을 골라 주세요.");
+  else c = `<p class="hint">${a.state === "revert" ? "방금 변경이 더 나빴습니다. 되돌리고" : "이렇게 바꾸고"} ${need} 달려 주세요.${!a.two && a.lap && a.lap.d <= -.02 ? ` ${a.picks.length > 1 ? "모두 " : ""}바꾸면 <b>${sgn(a.lap.d, 2)}초</b> (±${a.lap.sd.toFixed(2)})쯤으로 봅니다.` : ""}</p>${parts(a.picks, a)}`;
+  if (v.off && a.state === "wait") c = "";
+  if ((a.raceBack || []).length && a.state !== "calc") c += `<p class="note">레이스 때 되돌릴 값: ${a.raceBack.map(r => `${esc(r.name)} ${esc(r.frm)}→${esc(r.to)}`).join(", ")}</p>`;
+  if (v.off) c = `<p class="note off">레이스는 기록하지 않습니다.${S.run ? " 아래는 마지막 퀄리의 추천입니다." : ""}</p>` + c;
   if (v.fresh) c = `<p class="note off">처음 타는 트랙입니다.</p>` + c;
-  const res = R ? `<p class="res"><span class="badge ${R.state}">${WORD[R.state]}${R.dlap != null ? ` ${sgn(R.dlap)}초` : ""}</span><span class="dim">${R.changes.length > 3 ? `${R.changes.length}개 항목을 바꿈` : chg(R.changes)}</span></p>` : "";
+  const res = R ? `<p class="res"><span class="badge ${R.state}">${word(R)}${R.dlap != null ? ` ${sgn(R.dlap)}초` : ""}</span><span class="dim">셋업 ${R.ref}에서 ${R.changes.length > 3 ? `${R.changes.length}개 항목을 바꿈` : chg(R.changes)}</span></p>` : "";
   const race = S.race && S.race.rows.length ? `<p class="racev"><b>레이스 때</b> ${chg(S.race.rows)}</p>` : "";
   const nm = Object.fromEntries(S.params.map(p => [p.k, p.name]));
   const skips = (a.skips || []).length ? `<p class="meta"><span>뺀 항목</span>${a.skips.map(k => `<button class="link" data-skip="${esc(k)}">${esc(nm[k])} 다시 넣기</button>`).join("")}</p>` : "";
@@ -97,17 +121,18 @@ function coach() {
   const run = S.run, sy = (S.symptoms || []).filter(x => x.sev > 0), box = (h, b) => `<section class="card"><h2>${h}</h2>${b}</section>`;
   const more = (run ? box("셋업 상태", tiles([["최고 랩", clock(run.best)], ["최고 속도", run.vmax && Math.round(run.vmax)], ["제동 300→200", run.brk && run.brk.toFixed(0) + "m"], ["랩당 마모 앞/뒤", run.wearR && `${run.wearF.toFixed(1)} / ${run.wearR.toFixed(1)}%`]]) + syms(sy)) : "")
     + ((S.laps || []).length ? box("달린 랩", `<table><tbody>${S.laps.map(l => `<tr${l.clean ? "" : ' class="dim"'}><td class="num">${clock(l.ms / 1000)}</td><td class="num">${l.clean && l.d != null ? (l.d ? sgn(l.d) : "최고") : ""}</td><td>${esc(l.why || l.tyre)}</td><td>${lapBtn(l.id)}</td></tr>`).join("")}</tbody></table>`) : "")
-    + ((S.alts || []).length ? box("다른 방향", `<table><tbody>${S.alts.map(x => `<tr><td><b>${esc(x.name)}</b></td><td>${chg(x.picks)}</td></tr>`).join("")}</tbody></table>`) : "")
-    + (R && R.rows.some(r => r.a != null) ? box("지난 변경의 결과", result(R.rows.filter(r => r.a != null))) : "");
+    + ((S.alts || []).length ? box("다른 방향", `<table><tbody>${S.alts.map(x => `<tr><td><b>${esc(x.name)}</b></td><td>${chg(x.picks.filter(r => r.part !== "quali"))}${x.lap != null && Math.abs(x.lap) >= .01 ? ` <span class="dim">(${sgn(x.lap, 2)}초)</span>` : ""}</td></tr>`).join("")}</tbody></table>`) : "")
+    + (R && R.rows.some(r => r.a != null) ? box("지난 변경의 결과", result(R.rows.filter(r => r.a != null), R.clean)) : "");
   const foc = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.feel;
-  main.innerHTML = `<div class="stack"><div class="cols"><section class="card hero"><h2>${esc(v.purposeName)} 추천</h2>${res}${c}${race}${(a.note || []).map(n => `<p class="note">${esc(n)}</p>`).join("")}${skips}</section>${feel}</div>${more ? fold("more", "자세히 보기", `<div class="cols even">${more}</div>`, "wide") : ""}</div>`;
+  main.innerHTML = `<div class="stack"><div class="cols"><div class="stack"><section class="card hero"><h2>${esc(v.purposeName)} 추천</h2>${res}${c}${race}${(a.note || []).map(n => `<p class="note">${esc(n)}</p>`).join("")}${skips}</section>${S.cause ? box("셋업 문제일까, 운전 문제일까", `<p class="hint">거의 매 랩 나오면 셋업, 셋업이 같은데 랩마다 다르면 운전 문제로 봅니다.</p>${causes(S.cause)}`) : ""}</div>${feel}</div>${more ? fold("more", "자세히 보기", `<div class="cols even">${more}</div>`, "wide") : ""}</div>`;
   if (foc) { const b = main.querySelector(`[data-feel="${foc}"]`); if (b) b.focus({preventScroll: true}); }
 }
 
 // ---- 기록: 셋업 기록 / 코너 비교 / 시작 셋업
 const bar = () => `<div class="bar">${seg("history", [["list", "셋업 기록"], ["corners", "코너 비교"], ["starts", "시작 셋업"]], sub.history, "기록 종류")}</div>`;
-const histKey = () => [S.total, S.view && S.view.track].join();
-async function history() {
+const histKey = () => [S.total, S.view && S.view.track, S.ver].join(), recId = r => r.track + r.car + r.purpose + r.skey, dropText = id => drop === id ? "한 번 더 누르면 뺍니다" : "이 기록 빼기";
+let drop = "";                                                // 빼려고 한 번 누른 기록. 목록을 다시 그려도 남는다
+async function history(auto) {
   const v = S && S.view, cur = v ? v.track : null, t = F.track ?? cur;
   const d = await get("/api/history" + (t == null ? "" : "?track=" + t));
   if (tab !== "history" || sub.history !== "list") return;
@@ -118,21 +143,23 @@ async function history() {
   const cars = [...new Map(d.rows.map(r => [r.car, r.carName]))], rows = d.rows.filter(r => !F.car || r.car === F.car);
   const top = (l, i) => l.sec ? (l.top[i] ? `<b>${(l.sec[i] / 1000).toFixed(3)}</b>` : (l.sec[i] / 1000).toFixed(3)) : "-";
   const lapRow = l => `<tr${l.clean ? "" : ' class="dim"'}><td class="num"><b>${clock(l.ms / 1000)}</b></td><td class="num">${l.d == null ? "" : l.d || !l.clean ? sgn(l.d) : "최고"}</td>${[0, 1, 2].map(i => `<td class="num">${top(l, i)}</td>`).join("")}<td class="num">${l.vmax ? Math.round(l.vmax) : "-"}</td><td>${esc(l.tyre)}</td><td>${when(l.ts)}</td><td>${esc(l.why)}</td><td>${lapBtn(l.id)}</td></tr>`;
-  const card = r => { const x = r.verdict, id = r.track + r.car + r.purpose + r.skey, all = open.has("all" + id), L = all ? r.laps : r.laps.slice(0, 5), m = r.m;
-    return `<article class="card rec"><header><b class="t">${clock(r.best)}</b><b>셋업 ${r.num}</b><span>${when(r.ts)}</span><span>${esc(r.carName)}${r.purpose === "race" ? " · 레이스" : ""}</span>${x ? `<span class="badge ${x.state}">${WORD[x.state]}${x.dlap != null ? ` ${sgn(x.dlap)}초` : ""}</span>` : `<span class="dim">첫 셋업</span>`}</header>
+  const card = r => { const x = r.verdict, id = recId(r), all = open.has("all" + id), L = all ? r.laps : r.laps.slice(0, 5), m = r.m;
+    return `<article class="card rec"><header><b class="t">${clock(r.best)}</b><b>셋업 ${r.num}</b><span>${when(r.ts)}</span><span>${esc(r.carName)}${r.purpose === "race" ? " · 레이스" : ""}</span>${x ? `<span class="badge ${x.state}">${word(x)}${x.dlap != null ? ` ${sgn(x.dlap)}초` : ""}</span>` : `<span class="dim">첫 셋업</span>`}</header>
     <h3>셋업</h3>${strip(r.setup)}
-    <h3>추천 변경점</h3>${r.picks.length ? `<table class="mini"><tbody>${r.picks.map(p => `<tr><td>${esc(p.name)}</td><td class="num">${arrow(p)}</td><td class="dim">${esc(p.short)}</td><td>${p.done ? `<span class="now ok">적용함</span>` : ""}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">없음</p>`}
+    <h3>추천 변경점</h3>${r.picks.length ? `<table class="mini"><tbody>${r.picks.map(p => `<tr><td>${esc(p.name)}${p.part === "quali" ? ` <span class="dim">퀄리 때만</span>` : ""}</td><td class="num">${arrow(p)}</td><td class="dim">${esc(p.short)}</td><td>${p.done ? `<span class="now ok">적용함</span>` : ""}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">없음</p>`}
     <h3>달린 랩</h3><div class="scroll"><table class="laps"><thead><tr><th class="num">랩타임</th><th class="num">차이</th><th class="num">구간 1</th><th class="num">구간 2</th><th class="num">구간 3</th><th class="num">최고 속도</th><th>타이어</th><th>언제</th><th>비고</th><th></th></tr></thead><tbody>${L.map(lapRow).join("")}</tbody></table></div>
     ${r.laps.length > 5 ? `<button class="link" data-all="${esc(id)}">${all ? "최근 5랩만 보기" : `${r.laps.length}랩 모두 보기`}</button>` : ""}
     ${fold("rec" + id, "자세히 보기", `<div class="cols even"><section><h3>셋업 상태</h3>${r.sym ? tiles([["최고 속도", m.vmax && Math.round(m.vmax)], ["제동 300→200", m.brk && m.brk.toFixed(0) + "m"], ["랩당 마모 앞/뒤", m.wearR && `${m.wearF.toFixed(1)} / ${m.wearR.toFixed(1)}%`]]) + syms(r.sym) : `<p class="hint">깨끗한 랩이 없어 계산하지 못했습니다.</p>`}${r.feels.length ? `<p class="hint">고른 느낌: ${r.feels.map(esc).join(", ")}</p>` : ""}</section>
-      ${x ? `<section><h3>앞 셋업에서 바꾼 것</h3><table><tbody>${x.changes.map(c => `<tr><td>${esc(c.name)}</td><td class="num">${arrow(c)}</td></tr>`).join("")}</tbody></table><h3>바꾼 결과</h3>${x.rows.length ? result(x.rows) : `<p class="hint">랩타임 말고는 뚜렷한 차이가 없습니다.</p>`}</section>` : ""}</div>
-      <button class="link" data-hide="${rows.indexOf(r)}">이 기록 빼기</button>`)}</article>`; };
+      ${x ? `<section><h3>셋업 ${x.ref}에서 바꾼 것</h3><table><tbody>${x.changes.map(c => `<tr><td>${esc(c.name)}</td><td class="num">${arrow(c)}</td></tr>`).join("")}</tbody></table><h3>바꾼 결과</h3>${x.rows.length ? result(x.rows, x.clean) : `<p class="hint">랩타임 말고는 뚜렷한 차이가 없습니다.</p>`}</section>` : ""}</div>${r.cause ? causes(r.cause) : ""}
+      <button class="link" data-hide="${rows.indexOf(r)}">${dropText(id)}</button>`)}</article>`; };
+  const armed = () => auto && drop ? [...main.querySelectorAll("[data-hide]")].find(x => x.textContent === dropText(drop)) : null, b0 = armed(), y0 = b0 ? b0.getBoundingClientRect().top : -1;
   main.innerHTML = `${bar()}<div class="stack"><div class="maps">${maps.map(x => `<button data-map="${x.track}" aria-pressed="${x.track === m.track}"><b>${esc(x.trackName)}</b><span>${x.best ? clock(x.best / 1000) : "기록 없음"}</span></button>`).join("")}</div>
     ${cars.length > 1 ? `<div>${seg("car", [["", "모든 차"], ...cars.map(([k, n]) => [esc(k), esc(n)])], F.car, "차")}</div>` : ""}
     ${rows.length ? `<p class="hint">셋업은 앞 / 뒤 순서입니다. 디프는 온 / 오프. 굵은 구간 기록은 이 트랙 최고입니다.</p>${rows.map(card).join("")}` : `<section class="card">${big("이 트랙은 아직 기록이 없습니다")}</section>`}</div>`;
+  const b1 = armed(); if (b1 && y0 > 0 && y0 < innerHeight) scrollBy(0, b1.getBoundingClientRect().top - y0);      // 빼려고 한 번 누른 버튼은 목록이 저절로 다시 그려져도 보던 자리에 둔다
   main.querySelectorAll("[data-map]").forEach(b => b.onclick = async () => { F = {track: +b.dataset.map, car: ""}; C = {lap: null, ref: null}; zoom = null; await history(); const x = main.querySelector(`[data-map="${F.track}"]`); if (x) x.focus({preventScroll: true}); });
   main.querySelectorAll("[data-all]").forEach(b => b.onclick = async () => { const k = "all" + b.dataset.all; open.has(k) ? open.delete(k) : open.add(k); await history(); const x = [...main.querySelectorAll("[data-all]")].find(y => y.dataset.all === b.dataset.all); if (x) x.focus({preventScroll: true}); });
-  main.querySelectorAll("[data-hide]").forEach(b => b.onclick = async () => { const r = rows[b.dataset.hide]; if (b.dataset.sure) { await post({do: "hide", track: r.track, car: r.car, purpose: r.purpose, skey: r.skey}); history(); } else { b.dataset.sure = 1; b.textContent = "한 번 더 누르면 뺍니다"; } });
+  main.querySelectorAll("[data-hide]").forEach(b => b.onclick = async () => { const r = rows[b.dataset.hide], id = recId(r); if (drop === id) { drop = ""; await post({do: "hide", track: r.track, car: r.car, purpose: r.purpose, skey: r.skey}); history(); } else { drop = id; main.querySelectorAll("[data-hide]").forEach(x => x.textContent = dropText(recId(rows[x.dataset.hide]))); } });
 }
 const CELLS = [["in", "진입 뒤"], ["us", "진입 앞"], ["mid", "중간 앞"], ["out", "탈출 뒤"]];
 async function corners(force) {
@@ -161,7 +188,7 @@ async function corners(force) {
   <section class="card" id="graph"><h2>그래프</h2><div class="turns" data-seg="zoom" role="group" aria-label="볼 코너"><button data-v="">전체</button>${d.rows.map(r => `<button data-v="${esc(r.n)}">T${esc(r.n)}</button>`).join("")}</div><div id="ch"><p class="hint">불러오는 중</p></div></section>
   <section class="card"><h2>코너별 차이</h2><div class="scroll"><table class="cor"><thead><tr><th>코너</th><th class="num">시간</th><th></th><th>브레이크 시작</th><th>최저 속도</th><th>탈출 속도</th><th>풀스로틀</th></tr></thead><tbody>${d.rows.map(r => `<tr><td><button class="link" data-corner="${esc(r.n)}">T${esc(r.n)}</button> <span class="dim">${esc(r.cn)}</span></td><td class="num">${r.dt == null ? "-" : sgn(r.dt)}</td><td>${r.dt == null ? "" : dbar(r.dt)}</td><td>${r.brake ? `${r.brake}m 앞${far(r.dbrake, "일찍", "늦게")}${b && !r.brake2 ? dim("비교할 랩은 안 밟음") : ""}` : `안 밟음${b && r.brake2 ? dim(`비교할 랩은 ${r.brake2}m 앞`) : ""}`}</td><td>${r.vmin}${kmh(r.dv)}</td><td>${r.vex}${kmh(r.dvex)}</td><td>${r.thr > 0 ? `${r.thr}m 뒤` : "바로"}${far(r.dthr, "늦게", "빨리")}</td></tr>`).join("")}</tbody></table></div><p class="hint">${b ? "막대가 파란색이면 볼 랩이, 주황색이면 비교할 랩이 빨랐습니다. " : ""}거리는 코너 정점 기준이고, 5~10m는 오차입니다.</p></section>
   <section class="card"><h2>코너별 미끄러짐</h2><div class="scroll"><table class="cor"><thead><tr><th>코너</th>${CELLS.map(c => `<th>${c[1]}</th>`).join("")}</tr></thead><tbody>${d.rows.map(r => `<tr><td>T${esc(r.n)} <span class="dim">${esc(r.cn)}</span></td>${CELLS.map(c => `<td>${cell(r.sev[c[0]])}</td>`).join("")}</tr>`).join("")}</tbody></table></div><p class="hint">뒤는 뒤가 흐른 정도, 앞은 앞이 밀린 정도입니다.${b ? " 괄호는 비교할 랩과의 차이." : ""}</p></section>
-  ${b ? `<section class="card"><h2>셋업 차이</h2>${d.diff.length ? `<table class="mini"><thead><tr><th>항목</th><th>볼 랩</th><th>비교할 랩</th></tr></thead><tbody>${d.diff.map(x => `<tr><td>${esc(x.name)}</td><td><b>${esc(x.a)}</b></td><td>${esc(x.b)}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">같은 셋업입니다.</p>`}</section>` : ""}</div>`;
+  ${b ? `<section class="card"><h2>셋업 차이</h2>${d.diff.length ? `<table class="mini"><thead><tr><th>항목</th><th>볼 랩</th><th>비교할 랩</th></tr></thead><tbody>${d.diff.map(x => `<tr><td>${esc(x.name)}</td><td><b>${esc(x.a)}</b></td><td>${esc(x.b)}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">${d.a.tyre === d.b.tyre ? "같은 셋업이라 시간 차이는 대부분 운전에서 났습니다." : "같은 셋업이지만 타이어가 다릅니다."}</p>`}</section>` : ""}</div>`;
   const pickLap = (id, k) => $("#" + id).onchange = async e => { C[k] = e.target.value ? +e.target.value : null; if (k === "lap" && C.ref === C.lap) C.ref = null; await corners(true); const x = $("#" + id); if (x) x.focus({preventScroll: true}); };
   pickLap("la", "lap"); pickLap("lb", "ref");
   main.querySelectorAll("[data-corner]").forEach(x => x.onclick = () => { zoom = x.dataset.corner; chart(); $("#graph").scrollIntoView({block: "start"}); });
@@ -227,6 +254,7 @@ async function starts() {
 }
 
 // ---- 내 스타일: 이퀄 / 논이퀄 따로
+const leanLine = s => { const x = s && s.quali, m = x ? [[x, "퀄리"], [s.race, "레이스"]].filter(q => !q[0].auto && (q[0] === x || S.prefs.race || S.prefs.method === "parc")).map(q => q[1]) : []; return !x ? "" : `<p class="hint">내 주행으로 본 추천 저울: <b>${x.mine < 0 ? `안정 쪽 ${(-x.mine).toFixed(1)}` : x.mine > 0 ? `속도 쪽 ${x.mine.toFixed(1)}` : "가운데"}</b>${x.why.length ? ` (${x.why.join(", ")})` : x.laps < 20 ? " (랩이 쌓이면 맞춰집니다)" : ""}${m.length ? ` · ${m.length > 1 ? "지금은" : m[0] + "는"} 설정에서 직접 정한 값을 씁니다` : ""}</p>`; };
 async function style() {
   const d = await get("/api/style" + (kind ? "?kind=" + kind : ""));
   if (tab !== "style") return;
@@ -235,7 +263,7 @@ async function style() {
   if (sub.style === "learned") return learned(top, d.eq);
   if (!d.head) { main.innerHTML = `${top}<section class="card">${big("아직 자료가 없습니다", `${d.eq ? "이퀄" : "논이퀄"}로 2~3랩 달리면 나옵니다.`)}</section>`; return; }
   const max = Math.max(.05, ...d.loss.map(x => x.d));
-  main.innerHTML = `${top}<div class="stack"><section class="card hero"><h2>내 운전 스타일</h2><p class="big">${esc(d.head)}</p><p class="hint">${d.tracks}개 트랙, ${d.laps}랩 기준${d.laps < 10 ? ". 10랩은 넘어야 정확합니다." : ""}</p>
+  main.innerHTML = `${top}<div class="stack"><section class="card hero"><h2>내 운전 스타일</h2><p class="big">${esc(d.head)}</p><p class="hint">${d.tracks}개 트랙, ${d.laps}랩 기준${d.laps < 10 ? ". 10랩은 넘어야 정확합니다." : ""}</p>${leanLine(d.scale)}
     ${d.axes.map(x => `<div class="axis${x.p == null ? " none" : ""}"><b>${esc(x.name)}</b><span>${esc(x.lo)}</span><div class="line">${x.p == null ? "" : `<i style="left:${x.p * 100}%"></i>`}</div><span>${esc(x.hi)}</span><small>${x.p == null ? "랩이 더 필요함" : esc(x.v)}</small></div>`).join("")}</section>
     <div class="cols even">${d.tips.length ? `<section class="card"><h2>셋업 팁</h2><ul class="tips">${d.tips.map(t => `<li>${esc(t)}</li>`).join("")}</ul></section>` : ""}
     ${d.loss.length ? `<section class="card"><h2>랩마다 차이 나는 곳</h2><p class="hint">내 가장 빠른 통과보다 코너마다 잃는 시간</p>${d.loss.map(x => `<div class="sym"><div class="r"><span>${esc(x.name)} 코너</span><span class="lv">${x.d.toFixed(2)}초</span></div><div class="meter"><i class="mb" style="width:${Math.max(4, x.d / max * 100)}%"></i></div></div>`).join("")}${d.spots.filter(s => s.corners.length).map(s => `<p class="hint">${esc(s.trackName)}: ${s.corners.map(c => `T${esc(c.n)}`).join(", ")}</p>`).join("")}</section>` : ""}
@@ -250,15 +278,15 @@ async function style() {
 const GOOD = {out_slow: ["저속 탈출 안정", "저속 탈출 불안"], out_mid: ["중속 탈출 안정", "중속 탈출 불안"], out_fast: ["고속 안정", "고속 불안"], in_rear: ["진입 안정", "진입 불안"], in_us: ["진입 앞 잘 돎", "진입 앞 밀림"],
   mid_us_slow: ["저속 앞 잘 돎", "저속 앞 밀림"], mid_us_mid: ["중속 앞 잘 돎", "중속 앞 밀림"], mid_us_fast: ["고속 앞 잘 돎", "고속 앞 밀림"], brk: ["제동 짧아짐", "제동 길어짐"], top: ["최고 속도 오름", "최고 속도 내림"], lap: ["랩타임 빨라짐", "랩타임 느려짐"]};
 async function learned(top, eq) {
-  const cur = S.view && (S.view.car === "EQ") === eq ? S.view.car : null, d0 = eq ? "EQ" : F.lc || cur;
+  const kind = k => (String(k).slice(0, 2) === "EQ") === eq, cur = S.view && kind(S.view.car) ? S.view.car : null, d0 = F.lc && kind(F.lc) ? F.lc : cur || (eq ? "EQ" : null);
   let d = await get("/api/learned" + (d0 ? "?car=" + d0 : ""));
-  const cars = d.cars.filter(([k]) => (k === "EQ") === eq);
-  if (!eq && !cars.some(([k]) => k === d.car)) { if (!cars.length) { if (tab === "style") main.innerHTML = `${top}<section class="card">${big("아직 배운 것이 없습니다", "논이퀄로 달리면 차마다 따로 배웁니다.")}</section>`; return; } d = await get("/api/learned?car=" + cars[0][0]); }
+  const cars = d.cars.filter(([k]) => kind(k));
+  if (!cars.some(([k]) => k === d.car) && (cars.length || !eq)) { if (!cars.length) { if (tab === "style") main.innerHTML = `${top}<section class="card">${big("아직 배운 것이 없습니다", "논이퀄로 달리면 차마다 따로 배웁니다.")}</section>`; return; } d = await get("/api/learned?car=" + cars[0][0]); }
   if (tab !== "style" || sub.style !== "learned") return;
   const span = m => m === "lap" ? .25 : d.lev[m] ? d.lev[m].bad - d.lev[m].ok : 5;
   const eff = (r, g) => Object.entries(r.eff).filter(([m, x]) => (g ? x.v < 0 : x.v > 0) && (Math.abs(x.v) / (x.sd || 1) >= .8 || x.moved >= .25)).sort((a, b) => Math.abs(b[1].v) / span(b[0]) - Math.abs(a[1].v) / span(a[0])).slice(0, 2).map(([m]) => GOOD[m][g ? 0 : 1]).join(", ") || `<span class="dim">-</span>`;
-  main.innerHTML = `${top}<div class="stack">${cars.length > 1 ? `<div>${seg("lc", cars.map(([k, n]) => [esc(k), esc(n.replace("논이퀄 ", ""))]), d.car, "차")}</div>` : ""}<section class="card"><h2>${esc(d.carName)}: 한 칸 올리면</h2><p class="hint">셋업 비교 ${d.obs}번으로 배웠습니다. ${eq ? "논이퀄" : "이퀄"} 기록은 섞지 않습니다.</p>
-    <div class="scroll"><table class="learn"><thead><tr><th>항목</th><th>좋아짐</th><th>나빠짐</th><th>근거</th></tr></thead><tbody>${d.rows.map(r => `<tr><td><b>${esc(r.name)}</b> <span class="dim">+${esc(r.step)}</span></td><td>${eff(r, true)}</td><td>${eff(r, false)}</td><td>${Object.values(r.eff).some(x => x.moved >= .25) ? `<span class="now ok">직접 배움</span>` : `<span class="dim">기본값</span>`}</td></tr>`).join("")}</tbody></table></div></section></div>`;
+  main.innerHTML = `${top}<div class="stack">${cars.length > 1 ? `<div>${seg("lc", cars.map(([k, n]) => [esc(k), esc(n.replace("논이퀄 ", ""))]), d.car, "차")}</div>` : ""}<section class="card"><h2>${esc(d.carName)}: 한 칸 올리면</h2><p class="hint">${d.calc ? `${esc(d.calc)}에서 달린 내 랩으로 계산했습니다. 바꿔 본 결과 ${d.obs}번으로 다듬었습니다.${d.check[0] >= 8 ? ` 셋업을 바꿔 크게 달라진 수치 ${d.check[0]}개 가운데 ${d.check[1]}개는 계산한 방향과 같았습니다.` : ""}` : `셋업 비교 ${d.obs}번으로 배웠습니다.`} ${eq ? "논이퀄" : "이퀄"} 기록은 섞지 않습니다.</p>
+    <div class="scroll"><table class="learn"><thead><tr><th>항목</th><th>좋아짐</th><th>나빠짐</th><th>근거</th></tr></thead><tbody>${d.rows.map(r => `<tr><td><b>${esc(r.name)}</b> <span class="dim">+${esc(r.step)}</span></td><td>${eff(r, true)}</td><td>${eff(r, false)}</td><td>${r.flat ? `<span class="dim">재 보니 차이 작음</span>` : r.calc ? `<span class="now ok">내 랩 계산</span>` : Object.values(r.eff).some(x => x.moved >= .25) ? `<span class="now ok">직접 배움</span>` : `<span class="dim">기본값</span>`}</td></tr>`).join("")}</tbody></table></div></section></div>`;
 }
 
 // ---- 설정
@@ -273,19 +301,24 @@ function live() {
 }
 function settings() {
   const p = S.prefs, u = S.app;
-  const rng = (k, n) => row(n, `<div class="rng"><span>안정</span><input type="range" min="-1" max="1" step="0.1" value="${p[k]}" data-pref="${k}" aria-label="${n}"><span>속도</span></div>`);
+  // 추천 저울: 자동이면 이 PC에서 달린 사람의 주행으로 정한 자리. 직접 옮기면 그 값을 쓴다
+  const rng = (k, n) => { const q = k.slice(5), x = (S.scale || {})[q] || {auto: true, v: 0, give: 0, why: [], laps: 0};
+    const how = x.auto ? `자동: 내 주행에 맞춤${x.why.length ? ` (${x.why.join(", ")})` : x.laps < 20 ? " (랩이 쌓이면 맞춰집니다)" : ""}. ` : "직접 정함. ";
+    return `<div class="set row slide"><div><b>${n}</b></div><div class="rng"><span>안정</span><input type="range" min="-1" max="1" step="0.1" value="${x.v}" data-pref="${k}" aria-label="${n}"><span>속도</span><div class="seg"><button data-auto="${q}" aria-pressed="${x.auto}" aria-label="${n} 자동">자동</button></div></div><p class="hint wide">${how}${x.give >= .005 ? `느려지는 변경은 권하지 않고, 뒤가 많이 불안하거나 '뒤가 불안함'을 골랐을 때만 ${x.give.toFixed(2)}초까지 내줍니다.` : "느려지는 변경은 권하지 않습니다."}${q === "quali" && p.method === "parc" ? " 파크페르메에서는 '퀄리 때만' 쓰는 값에만 씁니다." : ""}</p></div>`; };
   main.innerHTML = `<div class="cols even"><section class="card"><h2>업데이트</h2>${u.can ? `${row("자동 업데이트", seg("auto", [["1", "켬"], ["0", "끔"]], u.auto ? "1" : "0", "자동 업데이트"), "끄면 새 버전을 알려만 줍니다.")}
     ${row("현재 버전", `<b>${esc(u.version)}</b>`)}${row("최신 버전", `<span id="latest"></span>`)}
     <div class="set"><div class="btns"><button class="btn" id="upchk">업데이트 확인</button><button class="btn" id="upgo">지금 업데이트</button></div><p class="hint" id="upmsg" role="status"></p></div>` : row("현재 버전", `<b>${esc(u.version)}</b>`)}</section>
   <section class="card"><h2>추천</h2>${row("받을 주행", seg("race", [["0", "퀄리만"], ["1", "레이스도"]], p.race ? "1" : "0", "받을 주행"))}
     ${row("셋업 방식", seg("method", [["split", "퀄리·레이스 따로"], ["parc", "파크페르메"]], p.method, "셋업 방식"))}
     ${row("한 번에 바꿀 개수", seg("count", [[1, "1개"], [2, "2개"], [3, "3개"]], p.count, "한 번에 바꿀 개수"), "적을수록 정확합니다.")}
-    ${rng("bias_quali", "퀄리 성향")}${p.race ? rng("bias_race", "레이스 성향") : ""}</section>
+    ${rng("bias_quali", "퀄리 성향")}${p.race || p.method === "parc" ? rng("bias_race", "레이스 성향") : ""}</section>
   <section class="card"><h2>게임 신호</h2>${row("상태", `<span id="sig"></span>`)}
     <form class="set" id="udp"><label for="port"><b>UDP 포트</b></label><div class="port"><input id="port" type="text" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="자동" value="${p.udp || ""}" aria-describedby="porthint portmsg"><button class="btn">저장</button><button class="btn" type="button" id="auto"${p.udp ? "" : " disabled"}>자동으로</button></div><p id="portmsg" class="msg" role="status"></p>
     <p class="hint" id="porthint">게임의 UDP Port와 같은 번호. SimHub와 같이 쓰면 SimHub가 넘겨주는 포트.</p></form></section>
   <section class="card"><h2>기록 파일</h2><p class="hint">이 PC에만 저장합니다. ${S.total}랩.</p><p><code>${esc(S.dir)}</code></p><div class="set"><button class="btn" id="quit">프로그램 끄기</button></div></section></div>`;
-  main.querySelectorAll("[data-pref]").forEach(i => i.onchange = () => post({do: "pref", k: i.dataset.pref, v: +i.value}).then(tick));
+  const again = async k => { drawn = ""; await tick(); settings(); const i = main.querySelector(k); if (i) i.focus({preventScroll: true}); };
+  main.querySelectorAll("[data-pref]").forEach(i => i.onchange = () => post({do: "pref", k: i.dataset.pref, v: +i.value}).then(() => again(`[data-pref="${i.dataset.pref}"]`)));
+  main.querySelectorAll("[data-auto]").forEach(b => b.onclick = () => post({do: "pref", k: "auto_" + b.dataset.auto, v: b.getAttribute("aria-pressed") !== "true"}).then(() => again(`[data-auto="${b.dataset.auto}"]`)));
   live();
   if ($("#upchk")) $("#upchk").onclick = async e => { e.target.disabled = true; $("#upmsg").textContent = "확인 중"; await post({do: "check"}); e.target.disabled = false; $("#upmsg").dataset.h = ""; tick(); };
   if ($("#upgo")) $("#upgo").onclick = update;
@@ -301,13 +334,13 @@ function settings() {
 }
 async function update() {
   if (going) return;
-  going = true; head(); live();
+  going = true; fail = false; head(); live();
   const o = await post({do: "update"}).catch(() => ({ok: true}));
-  if (!o.ok) { going = false; head(); live(); const m = $("#upmsg"); if (m) m.textContent = "업데이트하지 못했습니다. 잠시 뒤 다시 눌러 주세요."; }
+  if (!o.ok) { going = false; fail = true; head(); live(); const m = $("#upmsg"); if (m) m.textContent = "업데이트하지 못했습니다. 잠시 뒤 다시 눌러 주세요."; }
 }
 
 function go(t) {
-  tab = t; drawn = ""; $("#tip").hidden = true;
+  tab = t; drawn = drop = ""; $("#tip").hidden = true;
   for (const b of $("#tabs").children) t === b.dataset.t ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
   if (!S) return;
   return ({coach, history: () => ({list: history, corners: () => corners(true), starts})[sub.history](), style, settings})[t]();

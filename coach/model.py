@@ -1,5 +1,5 @@
 """셋업 항목이 움직임에 주는 영향. 처음 값은 게임에서 잰 값과 일반적인 경향이고, 내 주행으로 계속 고친다."""
-from .const import KEYS, STEP
+from .const import KEYS, STEP, is_eq
 
 N = len(KEYS)
 IDX = {k: i for i, k in enumerate(KEYS)}
@@ -46,13 +46,22 @@ LAP_SD = dict(FW=.012, RW=.014, on=.02, off=.016, FS=.006, RS=.006, FA=.018, RA=
 NOISE = dict(out_slow=.7, out_mid=.6, out_fast=.7, in_rear=.7, in_us=.4, mid_us_slow=.4, mid_us_mid=.35, mid_us_fast=.35, spin=.08, brk=1.6, top=1.8,
              lockF=.08, lockR=.08, tf=2.0, tr=2.0, wearF=.08, wearR=.08, lap=.22)
 METRICS = tuple(PRIOR)
+# 계산(effect)이 놓친 몫을 바꿔 본 결과에서 배운다: 앞뒤 그립(로그)과 랩타임(초). 한 칸에 이 정도까지 어긋날 수 있다고 본다.
+# 셋업을 크게 바꾼 시험 주행에서 계산이 놓친 그립은 모두 합쳐도 0.6%였고, 어느 한 항목 때문이라고 할 만한 것은 없었다
+GRIP_SD = dict(FW=.0003, RW=.0002, on=.0005, off=.0004, FS=.0002, RS=.0002, FA=.0004, RA=.0004, FRH=.0008, RRH=.0006, BB=.0006, FT=.0008, RT=.0008)
+# 진입 때 뒤가 미끄러지는 정도는 실제 주행에서 계산보다 셋업에 조금 더 크게 반응했다(연석, 급하게 꺾는 동작). 그 차이도 내 랩에서 배운다
+IN_SD = dict(FW=.02, RW=.012, on=.016, off=.03, FS=.012, RS=.01, FA=.03, RA=.024, FRH=.06, RRH=.04, BB=.04, FT=.03, RT=.03)
+FIX = dict(gF=GRIP_SD, gR=GRIP_SD, lapr={k: .35 * v for k, v in LAP_SD.items()}, inr=IN_SD)
+# 운전 차이를 계산으로 뺀 비교(Effect.compare)의 측정 오차. 같은 셋업으로 달린 랩을 둘로 나눠 견주어 쟀다. 그냥 견줄 때(NOISE)보다 훨씬 작다
+CLEAN = dict(out_slow=.5, out_mid=.4, out_fast=.25, in_rear=.3, in_us=.2, mid_us_slow=.6, mid_us_mid=.3, mid_us_fast=.3)
+NOISE.update(gF=.0065, gR=.0065, lapr=NOISE["lap"], inr=CLEAN["in_rear"])
 
 
 class Belief:
     """항목별 효과의 평균과 불확실성(정규분포). 관측이 들어올 때마다 고친다."""
 
     def __init__(self, metric):
-        pr = PRIOR[metric]
+        pr = {k: (0.0, v) for k, v in FIX[metric].items()} if metric in FIX else PRIOR[metric]
         self.m = [0.0] * N
         self.P = [[0.0] * N for _ in range(N)]
         for k, i in IDX.items():
@@ -104,7 +113,7 @@ class Model:
     """차마다 따로 배운다: 다른 논이퀄 차에서 배운 것 → 불확실성을 넓혀 → 이 차에서 배운 것. 이퀄과 논이퀄은 서로 섞지 않는다."""
 
     def __init__(self, seeds=()):
-        base = {m: Belief(m) for m in METRICS}
+        base = {m: Belief(m) for m in (*METRICS, *FIX)}
         for x, y in seeds:                          # 예전 주행 기록(차 정보 없음)의 랩타임 차이
             base["lap"].update(x, y, NOISE["lap"] * 1.6)
         base["lap"].n = 0
@@ -127,7 +136,7 @@ class Model:
         for m, b0 in self.base.items():
             b = b0.copy()
             for c, x, dy, sc in self.obs:
-                if c != car and "EQ" not in (c, car) and dy.get(m) is not None:
+                if c != car and not is_eq(c) and not is_eq(car) and dy.get(m) is not None:
                     b.update(x, dy[m], NOISE[m] * 1.4 * sc)
             b = b.copy(widen=.6)
             b.n = 0

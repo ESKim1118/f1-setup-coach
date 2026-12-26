@@ -16,10 +16,21 @@ create table if not exists trackmap(track integer primary key, length integer, c
 create table if not exists feel(id integer primary key, ts real, track integer, car text, purpose text, skey text, what text);
 create table if not exists skip(track integer, car text, k text, primary key(track, car, k));
 create table if not exists prefs(k text primary key, v text);
+create table if not exists phys(id integer primary key, v text, body blob);
+create table if not exists road(track integer primary key, body blob);
 create table if not exists plan(track integer, car text, purpose text, skey text, ts real, body text, primary key(track, car, purpose, skey));
 """
 COLS = ("id ts uid num track length stype purpose car team equal skey setup ms s1 s2 clean why tyre age fuel0 fuel1 "
         "wear corners sums hidden").split()
+
+BROKEN = object()                                             # 파일이 상해서 읽을 수 없는 자료
+
+
+def unpack(b):
+    try:
+        return json.loads(zlib.decompress(b))
+    except (zlib.error, ValueError, TypeError):
+        return BROKEN
 
 
 class Store:
@@ -62,15 +73,50 @@ class Store:
 
     def trace(self, i):
         r = self._q("select trace from laps where id=?", (i,))
-        return json.loads(zlib.decompress(r[0][0])) if r else None
+        x = unpack(r[0][0]) if r else None
+        return None if x is BROKEN else x               # 읽을 수 없는 랩 하나 때문에 프로그램이 안 열리지 않게 한다
+
+    # ---- 랩마다의 계산 결과와, 트랙의 오르내림·직선 모드 구간
+    def phys(self):
+        """{랩 번호: (계산 버전, 결과)}"""
+        L = [(i, v, unpack(b)) for i, v, b in self._q("select id,v,body from phys")]
+        return {i: (v, b) for i, v, b in L if b is not BROKEN}      # 상한 것은 다시 계산한다
+
+    def set_phys(self, i, v, body):
+        self._x("insert or replace into phys values(?,?,?)", (i, v, zlib.compress(json.dumps(body, separators=(",", ":")).encode(), 6)))
+
+    def roads(self):
+        L = [(t, unpack(b)) for t, b in self._q("select track,body from road")]
+        return {t: b for t, b in L if b and b is not BROKEN}
+
+    def set_road(self, t, body):
+        self._x("insert or replace into road values(?,?)", (t, zlib.compress(json.dumps(body, separators=(",", ":")).encode(), 6)))
 
     def thin(self, keep=3000):
         """오래된 랩의 그래프 자료만 비운다(수치는 남긴다)."""
         self._x("update laps set trace=? where id in (select id from laps order by id desc limit -1 offset ?)",
                 (zlib.compress(b"null"), keep))
 
-    def hide(self, uid, skey, on=True):
-        self._x("update laps set hidden=? where uid=? and skey=?", (int(on), uid, skey))
+    def hide(self, uid, skey, track, car, purpose, on=True):
+        self._x("update laps set hidden=? where uid=? and skey=? and track=? and car=? and purpose=?", (int(on), uid, skey, track, car, purpose))
+
+    def set_car(self, i, car):
+        self._x("update laps set car=? where id=?", (car, i))
+
+    def move_marks(self, moved, left):
+        """랩의 차가 바뀔 때 느낌, 추천, 빼 둔 항목도 옮긴다. moved: {(트랙, 차, 용도, 셋업): 새 차}, left: 옮긴 뒤에 남은 랩들의 (트랙, 차, 용도, 셋업)"""
+        with self.lock:
+            for k, new in moved.items():
+                at = "where track=? and car=? and purpose=? and skey=?"
+                self.db.execute(f"insert into feel(ts,track,car,purpose,skey,what) select ts,track,?,purpose,skey,what from feel {at}", (new, *k))
+                self.db.execute(f"insert or ignore into plan select track,?,purpose,skey,ts,body from plan {at}", (new, *k))
+                self.db.execute("insert or ignore into skip select track,?,k from skip where track=? and car=?", (new, *k[:2]))
+                if k not in left:
+                    for t in ("feel", "plan"):
+                        self.db.execute(f"delete from {t} {at}", k)
+            for k in {k[:2] for k in moved} - {k[:2] for k in left}:
+                self.db.execute("delete from skip where track=? and car=?", k)
+            self.db.commit()
 
     def track(self, t):
         r = self._q("select length, corners from trackmap where track=?", (t,))
@@ -126,6 +172,9 @@ class Store:
         self._x("insert or replace into plan values(?,?,?,?,?,?)", (*key, p["skey"], p["ts"], json.dumps(p)))
         self._x("delete from plan where track=? and car=? and purpose=? and skey not in "
                 "(select skey from plan where track=? and car=? and purpose=? order by ts desc limit ?)", (*key, *key, keep))
+
+    def drop_plan(self, key, skey):
+        self._x("delete from plan where track=? and car=? and purpose=? and skey=?", (*key, skey))
 
     def prefs(self):
         return {k: json.loads(v) for k, v in self._q("select k,v from prefs")}

@@ -33,12 +33,17 @@ def interp(xs, ys, x):
     return ys[i] if b == a else ys[i - 1] + (ys[i] - ys[i - 1]) * (x - a) / (b - a)
 
 
+MEAN = ("gl", "gg", "gv", "lf", "lr", "fh", "rh")           # 떨림이 커서 칸 안의 평균을 쓰는 신호(가속도 센서, 바퀴 하중, 차고)
+
+
 def grid(s, length, step=5):
     """거리 간격이 같은 표로 바꾼다(비교·그래프용)."""
     n = int(length // step) + 1
     d = s["d"]
     out = {}
-    for k in ("t", "v", "th", "br", "st", "sf", "sr", "yr", "x", "z"):
+    for k in ("t", "v", "th", "br", "st", "sf", "sr", "yr", "x", "z", "y", "sm") + MEAN:
+        if not s.get(k):
+            continue
         ys, j, row = s[k], 0, []
         for i in range(n):
             x = i * step
@@ -50,6 +55,18 @@ def grid(s, length, step=5):
                 a, b = d[j - 1], d[j]
                 f = 0 if b == a else min(1.4, max(0.0, (x - a) / (b - a)))
                 row.append(ys[j - 1] + (ys[j] - ys[j - 1]) * f)
+        if k in MEAN:
+            acc, lo, hi = [0.0], 0, 0
+            for y in ys:
+                acc.append(acc[-1] + y)
+            for i in range(n):
+                x = i * step
+                while lo < len(d) and d[lo] < x - step:
+                    lo += 1
+                while hi < len(d) and d[hi] <= x + step:
+                    hi += 1
+                if hi - lo > 1:
+                    row[i] = (acc[hi] - acc[lo]) / (hi - lo)
         out[k] = row
     return out
 
@@ -78,6 +95,11 @@ def curvature(g, step=5):
     else:
         k = [-abs(s) * 0.02 if s < 0 else abs(s) * 0.02 for s in g["st"]]
     return _smooth(k, 3)
+
+
+def spun(g):
+    """뒤가 돌아 버린 랩인지. 한계까지 밀어도 뒤 미끄럼각은 20도를 넘지 않는다"""
+    return any(abs(x) > 35 and v > 40 for x, v in zip(g["sr"], g["v"]))
 
 
 def corner_map(g, length, official=None, step=5):
@@ -157,15 +179,39 @@ def yaw_sign(s, cmap):
     return 1 if t >= 0 else -1
 
 
-def corners(s, cmap):
-    """코너마다 진입/중간/탈출 수치. s는 원래 간격 그대로의 신호."""
-    d, t, v, th, br, st = (s[k] for k in ("d", "t", "v", "th", "br", "st"))
-    af, ar = [abs(x) for x in s["sf"]], [abs(x) for x in s["sr"]]
-    has = any(x > 0.3 for x in ar)
-    sg = steer_sign(s)
-    ys = yaw_sign(s, cmap)
-    out = []
+def lateral(g, step=5):
+    """옆으로 쏠리는 힘(g)과 그 방향. 센서 신호가 없던 예전 랩은 지나간 자리로 구한다."""
+    if any(g.get("gl") or ()):
+        return g["gl"]
+    return [k * (v / 3.6) ** 2 / 9.81 for k, v in zip(curvature(dict(g, yr=g.get("yr") or [0], st=g.get("st") or [0] * len(g["v"])), step), g["v"])]
+
+
+def turn_in(s, cmap):
+    """코너마다 차가 그 코너 쪽으로 돌기 시작한 자리. 구간이 시작될 때 아직 앞 코너 쪽으로 돌고 있는 코너에만 있고, 나머지는 None.
+
+    붙어 있는 코너에서는 앞 코너의 미끄럼이 이 구간까지 이어진다. 그것을 이 코너의 것으로 세지 않으려고 쏠리는 방향이 바뀌는 자리를 찾는다.
+    짧은 시케인처럼 구간이 끝날 때까지 바뀌지 않으면 구간의 끝이다(이 코너의 미끄럼은 잴 수 없다)."""
+    d, lat = s["d"], s.get("gl")
+    if not lat or not any(lat):
+        return [None] * len(cmap)
+    at = lambda x: min(bisect.bisect_left(d, x), len(d) - 1)
+    side, out = 1 if sum(lat[at(c["p"])] * c["dir"] for c in cmap) >= 0 else -1, []
     for c in cmap:
+        i0, i1, z = at(c["a"]), at(c["b"]), side * c["dir"]
+        j, pull = i0, 0.0
+        while j < i1 and min(lat[j] * z, lat[j + 1] * z) < 0 and d[j] <= c["p"] + 45:      # 연석에서 한 번 튄 값에 멈추지 않는다
+            j, pull = j + 1, max(pull, -lat[j] * z)
+        out.append(j if pull > .5 and d[j] <= c["p"] + 45 else None)          # 직선에서 조금 흔들린 것은 세지 않는다
+    return out
+
+
+def parts(s, cmap):
+    """코너마다 진입·중간·탈출로 볼 신호의 번호. 실제로 달린 값과 계산한 값을 같은 자리에서 비교하려고 따로 구한다.
+
+    E 진입, M 중간, X 탈출, S 휠스핀을 세는 자리(붙어 있는 코너에서 앞 코너와 이어지는 부분까지)"""
+    d, v, th, br, st = (s[k] for k in ("d", "v", "th", "br", "st"))
+    out = []
+    for c, j in zip(cmap, turn_in(s, cmap)):
         i0, i1 = bisect.bisect_left(d, c["a"]), bisect.bisect_left(d, c["b"])
         i1 = min(i1, len(d) - 1)
         if i1 - i0 < 4:
@@ -174,39 +220,58 @@ def corners(s, cmap):
         lo, hi = bisect.bisect_left(d, max(c["a"], c["p"] - 60)), bisect.bisect_left(d, min(c["b"], c["p"] + 60))
         lo, hi = min(lo, i1 - 1), max(min(hi, i1), min(lo, i1 - 1) + 1)
         ap = min(range(lo, hi), key=lambda q: v[q] + abs(d[q] - c["p"]) * 0.03)
+        j = j or i0
+        ent = [q for q in range(j, ap + 1) if abs(st[q]) > 0.05 and d[ap] - d[q] < 110 and th[q] < 0.95]
+        mid = [q for q in range(j, i1 + 1) if abs(d[q] - d[ap]) <= 14]
+
+        def leave(go):
+            q, ex = go, []
+            while q <= i1 and d[q] - d[go] < 170:
+                if br[q] > 0.05 and d[q] - d[go] > 15:
+                    break
+                ex.append(q)
+                if th[q] > 0.95 and abs(st[q]) < 0.03 and d[q] - d[go] > 25:
+                    break
+                q += 1
+            return [q for q in ([q for q in ex if th[q] > 0.15] or ex) if v[q] > 35]
+        X = leave(max(ap, j))
+        out.append(dict(ap=ap, i0=i0, i1=i1, E=[q for q in ent if v[q] > 35], M=[q for q in mid if v[q] > 35], X=X, S=leave(ap) if j > ap else X))
+    return out
+
+
+def slip(af, ar, p):
+    """한 코너의 미끄럼 수치 넷. af, ar: 앞/뒤 미끄럼각의 크기"""
+    E, M, X = p["E"], p["M"], p["X"]
+    return dict(us_in=median([af[q] - ar[q] for q in E]) if len(E) > 3 else None, rs_in=quant([ar[q] for q in E], .93) if len(E) > 3 else None,
+                us_mid=median([af[q] - ar[q] for q in M]) if len(M) > 2 else None, rs_out=quant([ar[q] for q in X], .93) if len(X) > 3 else None)
+
+
+def corners(s, cmap):
+    """코너마다 진입/중간/탈출 수치. s는 원래 간격 그대로의 신호."""
+    d, t, v, th, br, st = (s[k] for k in ("d", "t", "v", "th", "br", "st"))
+    af, ar = [abs(x) for x in s["sf"]], [abs(x) for x in s["sr"]]
+    has = any(x > 0.3 for x in ar)
+    sg = steer_sign(s)
+    ys = yaw_sign(s, cmap)
+    out = []
+    for c, p in zip(cmap, parts(s, cmap)):
+        if not p:
+            out.append(None)
+            continue
+        ap, i0, i1, E, S = p["ap"], p["i0"], p["i1"], p["E"], p["S"]
         r = dict(tt=round(interp(d, t, c["b"]) - interp(d, t, c["a"])), vmin=round(v[ap]),
                  vex=round(interp(d, v, min(c["b"], d[ap] + 80))), vend=v[i1])
         dt = [(t[q + 1] - t[q]) / 1000 for q in range(i0, i1)] + [0.0]
         dt = [min(0.1, max(0.0, x)) for x in dt]
-        ent = [q for q in range(i0, ap + 1) if abs(st[q]) > 0.05 and d[ap] - d[q] < 110 and th[q] < 0.95]
-        mid = [q for q in range(i0, i1 + 1) if abs(d[q] - d[ap]) <= 14]
-        ex = []
-        q = ap
-        while q <= i1 and d[q] - d[ap] < 170:
-            if br[q] > 0.05 and d[q] - d[ap] > 15:
-                break
-            ex.append(q)
-            if th[q] > 0.95 and abs(st[q]) < 0.03 and d[q] - d[ap] > 25:
-                break
-            q += 1
-        pw = [q for q in ex if th[q] > 0.15] or ex
         if has:
-            slow = [q for q in ent + mid + pw if v[q] > 35]
-            ok = set(slow)
-            E = [q for q in ent if q in ok]
-            M = [q for q in mid if q in ok]
-            X = [q for q in pw if q in ok]
-            r["us_in"] = round(median([af[q] - ar[q] for q in E]), 2) if len(E) > 3 else None
-            r["rs_in"] = round(quant([ar[q] for q in E], .93), 2) if len(E) > 3 else None
-            r["us_mid"] = round(median([af[q] - ar[q] for q in M]), 2) if len(M) > 2 else None
-            r["rs_out"] = round(quant([ar[q] for q in X], .93), 2) if len(X) > 3 else None
-            r["ov_out"] = round(sum(dt[q - i0] for q in X if ar[q] - af[q] > 1.5), 3)
+            r.update({k: None if x is None else round(x, 2) for k, x in slip(af, ar, p).items()})
+            r["ov_out"] = round(sum(dt[q - i0] for q in S if ar[q] - af[q] > 1.5), 3)
             # 카운터 스티어: 차가 코너 방향으로 도는데(yr) 핸들은 반대이고, 뒤가 앞보다 확실히 더 미끄러질 때만
             cs = lambda q: (st[q] * s["yr"][q] * sg < 0 and abs(s["yr"][q]) > .15 and abs(st[q]) > .02
                             and ar[q] > 4.5 and ar[q] > af[q] + 1 and s["yr"][q] * c["dir"] * ys > 0)
             r["cs_in"] = round(sum(dt[q - i0] for q in E if cs(q)), 3)
-            r["cs_out"] = round(sum(dt[q - i0] for q in X if cs(q)), 3)
-            r["spin"] = round(sum(dt[q - i0] for q in X if s["wr"][q] > 0.15), 3)
+            r["cs_out"] = round(sum(dt[q - i0] for q in S if cs(q)), 3)
+            r["spin"] = round(sum(dt[q - i0] for q in S if s["wr"][q] > 0.15), 3)
             r["lockF"] = round(sum(dt[q - i0] for q in range(i0, ap + 1) if br[q] > .2 and s["wf"][q] < -0.25), 3)
             r["lockR"] = round(sum(dt[q - i0] for q in range(i0, ap + 1) if br[q] > .2 and s["wr"][q] < -0.25), 3)
         full = next((q for q in range(ap, i1 + 1) if th[q] > .9), i1)
@@ -224,6 +289,20 @@ def corners(s, cmap):
         r["lift"] = lifts
         out.append(r)
     return out
+
+
+def part_slips(cs, g, cmap, step=5):
+    """저장된 랩에서 앞 코너에 붙어 있는 코너의 미끄럼을 다시 구한다. 예전 버전은 앞 코너의 미끄럼까지 함께 셌다."""
+    if not g or not cmap or not cs or len(cs) != len(cmap) or not any(g.get("sr") or ()):
+        return cs
+    lat = lateral(g, step)
+    st = g["st"] if any(g.get("st") or ()) else [.2 if abs(a) * 9.81 > .0008 * (v / 3.6) ** 2 else 0.0 for a, v in zip(lat, g["v"])]
+    s = dict(d=[i * step for i in range(len(g["v"]))], v=g["v"], th=g["th"], br=g["br"], st=st, gl=lat)
+    for c, was, p in zip(cs, parts(dict(s, gl=None), cmap), parts(s, cmap)):
+        if c and p and c.get("rs_out") is not None:           # 보는 자리가 달라진 수치만
+            new = slip(g["sf"], g["sr"], p)
+            c.update({k: None if new[k] is None else round(new[k], 2) for k, w in (("rs_out", "X"), ("rs_in", "E"), ("us_in", "E"), ("us_mid", "M")) if p[w] != was[w]})
+    return cs
 
 
 def true_ends(cs, t, cmap, ms, step=5):
