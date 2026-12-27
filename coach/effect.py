@@ -8,12 +8,16 @@ from . import analyze as A
 from .const import KEYS, STEP
 from .physics import G, Ride, climb
 
-VERSION = 8
+VERSION = 9
 SLIP = ("rs_out", "rs_in", "us_in", "us_mid")
 FIT = ("kF", "kR", "qF", "qR")                                 # 랩마다 맞추는 앞뒤 그립과 앞뒤 다운포스
-W = len(SLIP) + 1                                             # 코너마다 미끄럼 넷과 시간
+W = len(SLIP) + 2                                             # 코너마다 미끄럼 넷, 시간, 그 가운데 직선에서 달라지는 몫
 PLAIN = "v", "t", "th", "br", "sr", "sf", "x", "z"            # 센서 신호를 받지 않던 버전의 랩에도 있는 신호
-EXTRA = ("lap", "top", "brk", "low")                          # 랩타임(초), 최고 속도 손해(km/h), 제동 거리(m), 가장 낮은 앞 차고(mm)
+RAW = ("lap", "top", "brk", "low")                            # 랩타임(초), 최고 속도 손해(km/h), 제동 거리(m), 가장 낮은 앞 차고(mm)
+EXTRA = (*RAW, "st", "loss")                                  # st: 랩타임 가운데 직선에서 달라지는 몫, loss: 코너에서 버는 것을 하나도 세지 않은 랩타임
+# 늘어난 그립 가운데 코너를 더 빨리 도는 데 쓰는 몫. 나머지는 덜 미끄러지는 데 쓴다. 직선에서 잃는 시간은 틀림없이 잃지만, 코너에서 버는 시간은 그만큼 더 밀어붙여야 생긴다.
+# 그래서 직선의 손해와 코너의 손해는 그대로 세고, 코너의 이득은 이만큼만 센다. SPREAD: 실제로 쓰는 몫이 0과 1 사이 어디인지 모르는 만큼의 오차
+USE, SPREAD = .5, .29
 # 위아래로 이만큼(칸) 바꿔 계산하고 그 사이는 곡선으로 잇는다. 여기 없는 온 스로틀 디프는 계산에서 달라지는 것이 없다
 SPAN = dict(FW=10, RW=15, off=4, FS=10, RS=12, FA=4, RA=5, FRH=2, RRH=3, BB=3, FT=2, RT=2)
 FLAT = "on", "FT", "RT"                                       # 게임에서 재 봐도 코너와 랩타임이 거의 같았던 항목(타이어 압력은 한 칸에 0.005초쯤)
@@ -65,12 +69,12 @@ class Lap:
         self.base = self.values(o, [0.0] * n, o[5])
         self.ok = True
 
-    def values(self, o, dv, h):
-        """코너마다 미끄럼 넷과 시간, 그 뒤에 EXTRA"""
+    def values(self, o, dv, h, same=None, still=None):
+        """코너마다 미끄럼 넷, 시간, 직선 몫. 그 뒤에 RAW. same, still: 코너를 지금 속도 그대로 돌 때의 미끄럼과 속도 변화"""
         r, hard, out = self.r, self.hard, []
         for p, (a, b) in zip(self.pt, self.cut):
-            s = A.slip(o[3], o[4], p) if p else {}
-            out += [s.get(k) for k in SLIP] + [r.time(dv, a, b)]
+            s, z = (A.slip(x[3], x[4], p) if p else {} for x in (o, same or o))
+            out += [None if s.get(k) is None or z.get(k) is None else USE * s[k] + (1 - USE) * z[k] for k in SLIP] + [r.time(dv, a, b), r.time(still or dv, a, b)]
         v = [x + y for x, y in zip(r.v, dv)]
         dec = sum(v[i - 1] ** 2 - v[i + 1] ** 2 for i in hard) / (4 * r.h * len(hard)) if len(hard) > 5 else 0
         return out + [r.time(dv), -3.6 * max(x + dv[i] for i, x in self.free), 1929.0 / dec if dec > 5 else None, A.quant([h[i] for i in self.fast], .02)]
@@ -78,7 +82,8 @@ class Lap:
     def shift(self, S):
         """차의 셋업 값이 S라면 얼마나 달라지나"""
         dv = self.r.to(S)
-        return [None if x is None or y is None else x - y for x, y in zip(self.values(self.r.drive(S, dv, self.at), dv, self.r.last[5]), self.base)]
+        same, still = self.r.last, self.r.still
+        return [None if x is None or y is None else x - y for x, y in zip(self.values(self.r.drive(S, dv, self.at), dv, same[5], same, still), self.base)]
 
     def to(self, setup):
         """다른 셋업으로 달렸다면 얼마나 달라지나. 여러 항목을 한꺼번에 크게 바꿔도 그 셋업 그대로 계산한다"""
@@ -94,7 +99,7 @@ def rerun(L, to):
 
 def driven(L):
     """랩에 맞춘 그립·다운포스(k)와, 실제로 달린 속도와 조작으로 계산한 미끄럼(own)"""
-    own = [None if x is None or i % W == len(SLIP) else round(x, 3) for i, x in enumerate(L.base[:W * len(L.cm)])]
+    own = [None if x is None or i % W >= len(SLIP) else round(x, 3) for i, x in enumerate(L.base[:W * len(L.cm)])]
     return dict(k=[round(getattr(L.r, k), 4) for k in FIT], own=own)
 
 
@@ -159,7 +164,7 @@ def gain(tracks, first):
         k = [sum(math.log(b["k"][j]) for b, _ in L) / len(L) for j in range(len(FIT))]
         for i in range(W * L[0][0]["n"]):
             j, s = divmod(i, W)
-            if s == len(SLIP):
+            if s >= len(SLIP):
                 continue
             v = [(level(b, i, k), c[j][SLIP[s]]) for b, c in L if b["own"][i] is not None and c[j] and c[j].get(SLIP[s]) is not None]
             if len(v) > 1:
@@ -187,12 +192,14 @@ class Effect:
     """한 셋업에서 바꿀 때의 변화. x: 항목별 칸 수(KEYS 순서)
 
     bodies: 이 셋업 랩들의 compute 결과, agg: 코너별로 잰 값, B: 바꿔 본 결과에서 배운 것(그립 gF gR, 랩타임 lapr, 진입 때 뒤 inr)
-    err: 차의 숫자를 잴 때 생긴 오차. 항목마다 한 칸에 [미끄럼 넷, 랩타임, 최고 속도, 제동, 차고]"""
+    err: 차의 숫자를 잴 때 생긴 오차. 항목마다 한 칸에 [미끄럼 넷, 랩타임, 최고 속도, 제동, 차고]
+    exit: 트랙션 컨트롤 없이 같은 조향과 풀스로틀로 코너를 나갈 때, 한 칸에 뒤가 더 미끄러지는 비율(게임에서 잰 것). 계산한 미끄럼에는 들어 있지 않다"""
 
-    def __init__(self, bodies, agg, cm, B, err=None, gain=(1.0,) * len(SLIP), size=(1.0, REL)):
+    def __init__(self, bodies, agg, cm, B, err=None, gain=(1.0,) * len(SLIP), size=(1.0, REL), exit=None):
+        self.exit = exit or {}
         self.B, self.cm, self.memo, self.err, self.big, self.laps, bodies = B, cm, {}, err or {}, size, bodies, bodies[:6]
-        self.n, self.fits = len(bodies), {}
-        z = self.z = [*gain, 1.0] * len(cm) + [1.0] * len(EXTRA)
+        self.n, self.fits, self.last = len(bodies), {}, {}
+        z = self.z = [*gain, 1.0, 1.0] * len(cm) + [1.0] * len(RAW)
 
         def mean(L):
             out = []
@@ -254,7 +261,7 @@ class Effect:
         A_, B_ = self.alike(v)
         if not A_ or not B_:
             return None
-        p, q, out = self.vector(x, False), v.vector([-n for n in x], False), []
+        p, q, out = self.raw(x, False), v.raw([-n for n in x], False), []
         for i, (a, b) in enumerate(zip(A_[1], B_[1])):
             if a is None or b is None:
                 out.append(0.0)
@@ -265,10 +272,10 @@ class Effect:
 
     def both(self, v, x):
         """셋업 self → v(x칸)의 변화: 두 셋업의 랩에서 따로 계산한 것의 가운데. 배운 보정은 빼고 본다"""
-        p, q = self.vector(x, False), v.vector([-n for n in x], False)
+        p, q = self.raw(x, False), v.raw([-n for n in x], False)
         move = lambda L, y: self._top(L, y) - self._top(L, None)
         out = {k: .5 * (move(a, p) - move(b, q)) for k, (a, b) in self.common(v).items()}
-        return {**out, **{k: .5 * (a - b) for k, a, b in zip(EXTRA, p[self.size:], q[self.size:])}}
+        return {**out, **dict(zip(EXTRA, self.real([.5 * (a - b) for a, b in zip(p, q)])[self.size:]))}
 
     def compare(self, v, x):
         """{대표 수치: 잰 차이에서 운전 몫을 뺀 것}. self 셋업 → v 셋업"""
@@ -287,27 +294,56 @@ class Effect:
 
     def vector(self, x, learned=True, table=False):
         """코너마다의 변화와 랩 전체의 변화를 한 줄로. table: 항목별로 더한 것만 쓴다"""
+        return self.real(self.raw(x, learned, table))
+
+    def raw(self, x, learned=True, table=False):
+        """vector와 같지만, 그립을 끝까지 쓴다고 본 시간 그대로. 맨 뒤는 배운 랩타임 보정"""
+        at = (learned, table, *x)
+        if at in self.last:
+            return self.last[at]
         v = None if table else self.known.get(self.key(x))
         if v is None:
-            v = [0.0] * (self.size + len(EXTRA))
+            v = [0.0] * (self.size + len(RAW))
             for k, n in zip(KEYS, x):
                 if n and k in self.eff:
                     v = [p + q for p, q in zip(v, self.one(k, n))]
         if learned:
-            v = [y if i % W == len(SLIP) else y * self.big[0] for i, y in enumerate(v[:self.size])] + v[self.size:]
+            v = [y if i % W >= len(SLIP) else y * self.big[0] for i, y in enumerate(v[:self.size])] + v[self.size:]
             for k, g in zip(("gF", "gR"), self.grip):
                 e = 100 * self.B[k].predict(x)[0]
                 if e:
                     v = [p + e * q for p, q in zip(v, g)]
-            v[self.size] += self.B["lapr"].predict(x)[0]
+        if len(self.last) > 7:                                # 바로 앞에서 쓴 것 몇 개만 기억한다(step이 같은 것을 거듭 쓴다)
+            self.last = {}
+        v = self.last[at] = [*v, self.B["lapr"].predict(x)[0] if learned else 0.0]
         return v
+
+    def real(self, v):
+        """그립을 끝까지 쓴다고 본 시간(raw)을 실제로 기대할 만한 시간으로 고친다. 코너마다 빨라지는 것은 USE만큼만, 느려지는 것과 직선에서 달라지는 것은 그대로 센다.
+
+        얻는 것과 잃는 것을 다르게 세므로, 두 변화의 차이는 고치기 전의 값(raw)으로 구한 뒤에 고쳐야 한다"""
+        *v, e = v
+        st, lap, loss = 0.0, v[self.size], v[self.size]
+        for i in range(len(SLIP), self.size, W):
+            t, s = v[i], v[i + 1]
+            st += s
+            if t < s:
+                v[i] = s + USE * (t - s)
+                lap += v[i] - t
+                loss += s - t
+        v[self.size] = lap + e
+        return v + [st, loss + e]
+
+    def step(self, done, x):
+        """이 셋업에서 이미 done칸 바꾼 곳에서 x칸을 더 바꿀 때의 변화를 한 줄로(vector와 같은 순서)"""
+        return self.real([q - p for p, q in zip(self.raw(done, True, True), self.raw([a + b for a, b in zip(done, x)], True, True))]) if any(done) else self.vector(x)
 
     def move(self, done, x):
         """이 셋업에서 이미 done칸 바꾼 곳에서 x칸을 더 바꿀 때의 변화"""
         if not any(done):
             return self.delta(x)
         p, q = self.delta(done, True, True), self.delta([a + b for a, b in zip(done, x)], True, True)
-        return {k: y - p[k] for k, y in q.items()}
+        return {**{k: y - p[k] for k, y in q.items()}, **dict(zip(EXTRA, self.step(done, x)[self.size:]))}
 
     def delta(self, x, learned=True, table=False):
         """{대표 수치: 변화}. 랩타임은 lap, 가장 낮은 앞 차고는 low"""
@@ -323,7 +359,7 @@ class Effect:
 
     def sd(self, x):
         """그 변화의 오차: 계산식의 오차 + 차의 숫자를 잴 때의 오차 + 아직 덜 배운 만큼"""
-        var, j = {}, dict({q: i for q, (i, _) in WHERE.items()}, lap=4, top=5, brk=6, low=7)
+        var, j = {}, dict({q: i for q, (i, _) in WHERE.items()}, lap=4, top=5, brk=6, low=7, st=4, loss=4)
         for i, n in enumerate(x):
             if n:
                 one = [0.0] * len(x)
@@ -333,18 +369,22 @@ class Effect:
                 bend = {}
                 if k in RIDE:                                 # 차고가 어긋난 만큼 효과의 기울기가 달라진다
                     a, r = self.eff[k][1], 2 * max(-SPAN[k], min(SPAN[k], n)) * RIDE[k]
-                    v = [r * y for y in a]
+                    v = [*(r * y for y in a), 0.0]
                     bend = {q: self._top(L, v) - self.now[q] for q, L in self.at.items()}
-                    bend.update(zip(EXTRA, v[self.size:]))
+                    bend.update(zip(EXTRA, self.real(v)[self.size:]))
                 for q, y in d.items():
-                    var[q] = var.get(q, 0.0) + ((self.big[1] if q in WHERE else REL) * y) ** 2 + (n * e[j[q]]) ** 2 + bend.get(q, 0.0) ** 2
+                    r = REL * y
+                    if q in ("lap", "loss"):                  # 직선의 몫과 코너의 몫이 서로 지워져 0에 가까워도, 두 몫의 오차는 그대로 남는다
+                        r = math.hypot(REL * d["st"], REL * (y - d["st"]), SPREAD / USE * (d["loss"] - d["lap"]) if q == "lap" else 0.0)
+                    var[q] = var.get(q, 0.0) + (self.big[1] * y if q in WHERE else r) ** 2 + (n * e[j[q]]) ** 2 + bend.get(q, 0.0) ** 2
         for k, g in zip(("gF", "gR"), self.grip):
             e = 100 * self.B[k].predict(x)[1]
             v = [e * p for p in g]
             for q, L in self.at.items():
                 var[q] = var.get(q, 0.0) + (self._top(L, v) - self.now[q]) ** 2
-            var["lap"] = var.get("lap", 0.0) + v[self.size] ** 2
-        for q, k in (("lap", "lapr"), ("in_rear", "inr")):
+            for q in ("lap", "loss"):
+                var[q] = var.get(q, 0.0) + v[self.size] ** 2
+        for q, k in (("lap", "lapr"), ("loss", "lapr"), ("in_rear", "inr")):
             var[q] = var.get(q, 0.0) + self.B[k].predict(x)[1] ** 2
         return {q: v ** .5 for q, v in var.items()}
 
@@ -354,6 +394,6 @@ class Effect:
         return sorted((v[i], self.cm[i // W]["n"]) for i, _ in L[:max(1, (len(L) + 1) // 2)])
 
     def corners(self, x, done=()):
-        """[(코너 번호, 시간 변화, 미끄럼 변화 넷)]. done: 이 셋업에서 이미 바꾼 칸. 거기서 x칸을 더 바꿀 때의 변화를 구한다"""
-        v = [q - p for p, q in zip(self.vector(done, True, True), self.vector([a + b for a, b in zip(done, x)], True, True))] if any(done) else self.vector(x)
-        return [dict(n=c["n"], t=v[W * j + W - 1], **dict(zip(SLIP, v[W * j:W * j + len(SLIP)]))) for j, c in enumerate(self.cm)]
+        """[(코너 번호, 시간 변화, 그 가운데 직선 몫, 미끄럼 변화 넷)]. done: 이 셋업에서 이미 바꾼 칸. 거기서 x칸을 더 바꿀 때의 변화를 구한다"""
+        v = self.step(done or [0.0] * len(x), x)
+        return [dict(n=c["n"], t=v[W * j + len(SLIP)], st=v[W * j + W - 1], **dict(zip(SLIP, v[W * j:W * j + len(SLIP)]))) for j, c in enumerate(self.cm)]

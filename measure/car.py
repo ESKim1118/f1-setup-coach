@@ -123,7 +123,7 @@ def measure(path, db=None, again=20):
             v = []
             for i in ok:
                 a = np.array([[np.nan if x is None else x for x in e[i]["eff"][k][0]] for _, e in out[1:]], float).std(0, ddof=1)
-                v.append([np.sqrt(np.nanmean(a[:-4].reshape(-1, 5)[:, q] ** 2)) for q in range(4)] + list(a[-4:]))
+                v.append([np.sqrt(np.nanmean(a[:-4].reshape(-1, effect.W)[:, q] ** 2)) for q in range(4)] + list(a[-4:]))
             e, t = np.sqrt(np.nanmean(np.array(v) ** 2, 0)), [side[i]["eff"][k][0][-4] - ref[i]["eff"][k][0][-4] for i in ok]
             e[4] = np.sqrt(e[4] ** 2 + np.mean(np.square(t)) + LAP.get(k, (0, 0))[1] ** 2)
             P["err"][k] = [float("%.3g" % x) for x in e]

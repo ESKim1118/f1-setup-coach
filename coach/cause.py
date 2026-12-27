@@ -112,7 +112,7 @@ def setup(rows, rest, i, cls, lev, w):
         only = n >= MIN and m >= MIN and y <= .2 * m
         if n >= MIN and x * 3 >= n * 2 or (x + y) * 3 >= (n + m) * 2 or only:
             s = min(1.6, A.median(a))
-            out.append(dict(k=k, name=WHAT[f], hit=x, of=n, sev=round(s, 2), only=only, also=m >= MIN and y * 2 >= m, w=w.get(k, 0) * s))
+            out.append(dict(k=k, f=f, name=WHAT[f], hit=x, of=n, sev=round(s, 2), only=only, also=m >= MIN and y * 2 >= m, w=w.get(k, 0) * s))
     out.sort(key=lambda x: -x["w"])
     return out
 
@@ -140,7 +140,7 @@ def split(rows, rest, cmap, lev, w, t, raw=None):
     for i, c in enumerate(cmap):
         o = dict(n=c["n"], cn=A.CLASS_NAME[c["c"]])
         s, d, x = setup(rows, rest, i, c["c"], lev, w), driving(rows, i, t), behind(rows, i, t)
-        C.append(dict(o, setup=[{k: y[k] for k in ("name", "hit", "of", "only", "also")} for y in s], drive=d, lose=round(max(0.0, x[1] - t(x[2], i)), 3) if x else None))
+        C.append(dict(o, setup=[{k: y[k] for k in ("f", "name", "hit", "of", "only", "also")} for y in s], drive=d, lose=round(max(0.0, x[1] - t(x[2], i)), 3) if x else None))
         if s:
             S.append(dict(o, **s[0], keys=[x["k"] for x in s]))
         if d:

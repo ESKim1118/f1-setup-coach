@@ -11,10 +11,13 @@ from .rx import ports_for
 from .version import REPO, VERSION
 
 
-def serve(engine, rx, web_dir, port, on_quit, updater=None):
+def serve(engine, rx, web_dir, port, on_quit, updater=None, sender=None):
+    """sender: 달린 자료를 보내는 것(send.Sender)"""
+    if sender and not sender.url:                       # 소스로 켰다: 보내지 않는다
+        sender = None
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     seen = {"t": time.time()}
-    build = int(max(os.path.getmtime(os.path.join(web_dir, f)) for f in os.listdir(web_dir)))    # 업데이트되면 열린 창이 스스로 새로 고친다
+    build = f"{VERSION}.{int(max(os.path.getmtime(os.path.join(web_dir, f)) for f in os.listdir(web_dir)))}"      # 업데이트되면 열린 창이 스스로 새로 고친다
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -51,11 +54,11 @@ def serve(engine, rx, web_dir, port, on_quit, updater=None):
             try:
                 if u.path == "/api/state":
                     seen["t"] = time.time()
+                    age = round(time.time() - rx.last, 1) if rx.last else None
                     o = engine.state(pur)
-                    o["rx"] = dict(age=round(time.time() - rx.last, 1) if rx.last else None, port=rx.last_port, open=sorted(list(rx.socks)), want=list(rx.ports), blocked=rx.blocked,
-                                   game=rx.game, bad=rx.bad_format, errors=rx.errors, error=rx.error)
-                    o["dir"] = engine.dir
-                    o["build"] = build
+                    o["send"] = sender.status() if sender else None
+                    o["rx"] = dict(age=age, port=rx.last_port, open=sorted(list(rx.socks)), want=list(rx.ports), blocked=rx.blocked, game=rx.game, bad=rx.bad_format, errors=rx.errors, error=rx.error)
+                    o["dir"], o["build"] = engine.dir, build
                     u_ = updater and updater[0]
                     o["app"] = dict(version=VERSION, repo=REPO, can=bool(u_ and u_.feed), auto=bool(u_ and u_.auto), ready=u_.ready if u_ else None, latest=u_.latest if u_ else None,
                                     newer=bool(u_ and u_.newer()), checked=u_.checked if u_ else None, error=u_.error if u_ else "", busy=u_.busy if u_ else "")
@@ -70,10 +73,6 @@ def serve(engine, rx, web_dir, port, on_quit, updater=None):
                     return self._send(200, engine.learned(q.get("car") or None))
                 if u.path == "/api/style":
                     return self._send(200, engine.style({"eq": True, "ne": False}.get(q.get("kind"))))
-                if u.path == "/api/share":
-                    return self._send(200, {"text": engine.share()})
-                if u.path == "/api/starts" and num("track") is not None:
-                    return self._send(200, engine.start_setups(num("track"), q.get("car", "EQ"), pur or "quali"))
                 if u.path == "/api/map" and num("track") is not None:
                     return self._send(200, engine.shape(num("track")))
                 if u.path == "/api/trace" and num("id") is not None:
@@ -98,6 +97,11 @@ def serve(engine, rx, web_dir, port, on_quit, updater=None):
                 return self._send(403, {"error": "forbidden"})
             try:
                 a = json.loads(self.rfile.read(n) or b"{}")
+                if a.get("do") in ("seen", "wipe"):           # 자료를 보낸다는 알림을 확인함, 보낸 자료를 지움
+                    if sender:
+                        with engine.lock:             # 방금 끝난 랩을 적는 사이에 지워서 그 랩이 새 번호로 가지 않게
+                            sender.seen() if a["do"] == "seen" else sender.wipe()
+                    return self._send(200, {"ok": bool(sender)})
                 if a.get("do") in ("update", "check", "auto"):
                     if not updater or not updater[0].feed:
                         return self._send(200, {"ok": False})

@@ -10,8 +10,9 @@ import traceback
 import urllib.request
 import webbrowser
 
-from coach import rx, update, web
+from coach import rx, send, update, web
 from coach.engine import Engine
+from coach.version import DATA_URL
 
 PORT = 8626
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -33,8 +34,8 @@ def data_dir():
 
 
 def running(port):
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=1.5) as r:
+    try:                                                # 프록시를 쓰는 PC에서도 이 PC 안의 주소는 바로 부른다
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{port}/api/ping", timeout=1.5) as r:
             return json.load(r).get("app") == "f1-setup-coach"
     except Exception:
         return False
@@ -62,8 +63,9 @@ def main():
     a.add_argument("--udp", default="", help="쉼표로 구분한 UDP 포트")
     a.add_argument("--apply", default=None, help=argparse.SUPPRESS)
     a.add_argument("--feed", default=None, help=argparse.SUPPRESS)         # 시험용: 이 PC 안의 주소만 받는다
+    a.add_argument("--collect", default=None, help=argparse.SUPPRESS)      # 시험용: 자료를 보낼 곳. 이 PC 안의 주소가 아니면 보내지 않는다
     o = a.parse_args()
-    keep = [x for k, v in (("--port", o.port if o.port != PORT else None), ("--data", o.data), ("--udp", o.udp), ("--feed", o.feed)) if v for x in (k, str(v))]
+    keep = [x for k, v in (("--port", o.port if o.port != PORT else None), ("--data", o.data), ("--udp", o.udp), ("--feed", o.feed), ("--collect", o.collect)) if v for x in (k, str(v))]
     if o.apply:
         return update.apply(o.apply, keep + (["--no-window"] if o.no_window else []))
     if running(o.port):
@@ -78,18 +80,25 @@ def main():
     try:
         eng = Engine(d, os.path.join(HERE, "data"))
         ports = [int(x) for x in o.udp.split(",") if x.strip().isdigit()] or rx.ports_for(eng.prefs["udp"])
+        to = DATA_URL if FROZEN and o.collect is None else o.collect if (o.collect or "").startswith("http://127.0.0.1:") else ""      # 소스로 켜면 보내지 않는다
+        snd = send.Sender(eng, to, lambda: abs(time.time() - (r.last or 0)), os.path.join(HERE, "data"))
         r = rx.Receiver(eng.feed, ports)
         stop = threading.Event()
-        srv = web.serve(eng, r, os.path.join(HERE, "web"), o.port, stop.set, upd and (upd, keep))
+        srv = web.serve(eng, r, os.path.join(HERE, "web"), o.port, stop.set, upd and (upd, keep), snd)
         r.start()
+        snd.start()
         if upd:
             upd.start()
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         if not o.no_window:
             show(o.port)
+        was = time.time()
         while not stop.wait(5):
-            idle = time.time() - max(srv.seen["t"], r.last or 0)
-            if idle > 1800 and not r.game:              # 화면도 닫고 게임도 끈 채 30분이면 스스로 끝낸다
+            now = time.time()
+            if now - was > 60:                          # PC가 잠들었다 깼다: 잠든 동안은 세지 않는다
+                srv.seen["t"] = now
+            was, idle = now, now - max(srv.seen["t"], r.last or 0)
+            if idle > (86400 if snd.url and snd.box["drop"] else 1800) and not r.game:      # 화면도 닫고 게임도 끈 채 30분이면 스스로 끝낸다. 보낸 자료를 아직 못 지웠으면 하루까지 기다린다
                 break
         srv.shutdown()
         r.stop()

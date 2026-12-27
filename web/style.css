@@ -33,7 +33,7 @@ nav{display:flex;gap:4px;padding:0 16px;background:var(--card);border-bottom:1px
 nav button{border:0;background:none;padding:13px 16px 11px;font-size:1.05rem;color:var(--soft);border-bottom:2px solid transparent;white-space:nowrap}
 nav button[aria-current=page]{color:var(--text);font-weight:600;border-color:var(--accent)}
 #alert{margin:16px 22px 0;padding:13px 16px;border-radius:10px;background:var(--wash);max-width:1180px}
-#alert b{display:block}#alert p{color:var(--soft)}#alert .up{display:flex;gap:14px;align-items:center;flex-wrap:wrap;color:var(--text)}
+#alert b{display:block}#alert p{color:var(--soft)}#alert .up{display:flex;gap:14px;align-items:center;flex-wrap:wrap;color:var(--text)}#alert .up:not(:first-child){margin-top:12px}
 main{padding:18px 22px 48px;max-width:1224px;outline:0}
 .cols{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:18px;align-items:start}
 @media (max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}}
@@ -56,7 +56,6 @@ h3{font-size:.88rem;font-weight:600;color:var(--soft);margin:14px 0 6px}
 .pick .en{color:var(--faint);font-size:.82rem;font-weight:400;margin-left:7px}
 .pick .nm small{display:block;color:var(--soft);font-size:.92rem;font-weight:400}
 .res{display:flex;gap:4px 12px;flex-wrap:wrap;font-size:.9rem;margin-bottom:4px}
-.racev{margin-top:10px;padding-top:12px;border-top:1px solid var(--line)}
 .chg{font-size:2rem;font-weight:650;letter-spacing:-.01em;white-space:nowrap}
 .chg s{text-decoration:none;color:var(--faint);font-weight:400}
 .chg i{font-style:normal;color:var(--faint);font-weight:400;margin:0 7px;font-size:1.3rem}
@@ -112,6 +111,7 @@ td.dim,.dim{color:var(--faint)}
 summary{cursor:pointer;color:var(--accent);font-size:.9rem;width:fit-content}
 .fold[open]>summary{margin-bottom:8px}
 .fold.why{margin-top:4px}.fold.why p{font-size:.92rem}
+.fold+.set{margin-top:14px}
 .fold.wide>summary{font-size:1rem;padding:4px 0}
 /* 기록 카드 */
 .rec header{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;padding:0;background:none;color:var(--soft);font-size:.92rem;justify-content:flex-start;margin-bottom:10px}
@@ -131,7 +131,6 @@ table.mini{width:auto}.mini td{padding-right:22px}.mini .num{text-align:left}.mi
 @media (max-width:720px){.axis{grid-template-columns:auto minmax(60px,1fr) auto}.axis b{grid-column:1/3}.axis small{grid-area:1/3}}
 .mb{background:var(--s1)}
 .tips{margin:4px 0 0;padding-left:20px}.tips li+li{margin-top:5px}
-pre{margin:0 0 12px;padding:12px;background:var(--bg);border-radius:8px;font:.82rem/1.5 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
 .maps{display:flex;flex-wrap:wrap;gap:8px}
 .maps button{display:grid;text-align:left;border:1px solid var(--line2);border-radius:9px;background:none;padding:7px 13px;font-size:.88rem;color:var(--soft);font-variant-numeric:tabular-nums}
 .maps button>*{pointer-events:none}
@@ -140,7 +139,6 @@ pre{margin:0 0 12px;padding:12px;background:var(--bg);border-radius:8px;font:.82
 .filters{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px;align-items:end}
 .filters label{display:grid;gap:3px;font-size:.85rem;color:var(--soft)}
 select{padding:7px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--card);color:var(--text);max-width:100%}
-.tag{color:var(--accent);font-size:.8rem;font-weight:600}
 /* 차트 */
 .legend{display:flex;gap:18px;font-size:.88rem;color:var(--soft);margin:6px 0 2px;flex-wrap:wrap}
 .key{display:inline-block;width:16px;height:0;border-top:2.5px solid;border-radius:2px;vertical-align:middle;margin-right:7px}
@@ -192,12 +190,16 @@ h3 .link{margin-left:8px;font-weight:400}
 .rng{display:flex;gap:12px;align-items:center;font-size:.9rem;color:var(--soft)}
 input[type=range]{flex:1;max-width:340px;accent-color:var(--accent)}
 .btn{border:1px solid var(--line2);background:none;border-radius:8px;padding:8px 14px;justify-self:start}
-a.btn{display:inline-block;text-decoration:none}
 .btn.go{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
-.btn:disabled{color:var(--faint);cursor:default}
+.btn:disabled{color:var(--faint);cursor:default}.btn.go:disabled{background:none;border-color:var(--line2)}
 .port{display:flex;gap:8px;flex-wrap:wrap}
 .port input{width:110px;padding:8px 11px;border:1px solid var(--line2);border-radius:8px;background:var(--card);font-variant-numeric:tabular-nums}
 .msg{font-size:.9rem;color:var(--good-t)}.msg:empty{display:none}.msg.err{color:var(--crit)}
 ol.how{margin:6px 0 0;padding-left:20px}
 code{font-family:Consolas,monospace;font-size:.9em;overflow-wrap:anywhere}
 @media (prefers-reduced-motion:no-preference){.meter i,#lapbar i{transition:width .3s}}
+/* 보내는 자료 */
+#data{grid-column:1/-1}
+.terms{margin:16px 0}.terms div{display:grid;grid-template-columns:7.2em minmax(0,1fr);gap:0 14px;padding:9px 0;border-top:1px solid var(--line)}
+.terms dt{color:var(--soft)}.terms dd{margin:0}
+@media (max-width:520px){.terms div{grid-template-columns:minmax(0,1fr)}}

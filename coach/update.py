@@ -20,6 +20,7 @@ from .version import REPO, VERSION
 EXE, ASSET = "F1 셋업 코치.exe", "F1-Setup-Coach.zip"
 PARTS = ("_internal", EXE, "설명서.txt")
 MAX = 200 << 20
+TRY = 90                                                      # 새 프로그램이 파일을 바꾸는 데 걸릴 수 있는 시간(초). 옛 프로그램이 꺼지기를 40초까지 기다린다
 
 
 def num(v):
@@ -64,10 +65,20 @@ class Updater:
         return exe if v and v > num(VERSION) and os.path.isfile(exe) else None
 
     def launch(self, *args):
-        exe = self.staged()
-        if exe:
+        """받아 둔 새 프로그램을 켜서 파일을 바꾸게 한다. 바꾸고 나면 ready.json이 없어진다. 한참 전에 켜 봤는데 그대로 있으면
+        그 프로그램이 켜지지 않는 것이다(폴더 경로가 너무 길거나 백신이 파일을 지웠을 때 등). 그러면 지금 버전을 쓴다"""
+        exe, m, now = self.staged(), self._mark(), time.time()
+        if not exe:
+            return False
+        lost = not 0 <= now - (m.get("tried") or now) < TRY
+        try:
+            with open(self.mark, "w", encoding="utf-8") as f:
+                json.dump(dict(failed=m["version"], error="새 버전을 켤 수 없음") if lost else {"tried": now, **m}, f, ensure_ascii=False)
+        except OSError:
+            pass                                              # 적지 못하면 전처럼 그냥 켜 본다
+        if not lost:
             spawn(exe, "--apply", self.base, *args)
-        return bool(exe)
+        return not lost
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()

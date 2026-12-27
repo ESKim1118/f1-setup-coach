@@ -10,7 +10,6 @@ _EX = struct.Struct("<61f")
 _ST = struct.Struct("<BBBBBfffHHBBHBBBb")
 _SET = struct.Struct("<4B4f9B4fBf")
 _TT = struct.Struct("<BHIIIIBBBBBB")
-_MO = struct.Struct("<6f6h3h3f")
 
 
 class Header:
@@ -37,6 +36,7 @@ def session(d):
         formula=b[8], paused=b[14], spectating=b[15], sc=b[19 + 105], net=b[19 + 106],
         gearbox=b[a + 2],                          # 1 수동, 2 수동 + 추천 기어, 3 자동
         mode=b[m], equal=b[eq], parc=b[eq + 15],
+        assist=list(b[a:a + 9]), rules=list(b[eq:eq + 16]),      # 보조장치, 세션 규칙(이퀄, 연료, 손상 등)
     )
     s = eq + 25 + 12                           # 주말 구성 배열 뒤
     out["s2"], out["s3"] = struct.unpack_from("<2f", b, s)
@@ -55,19 +55,22 @@ def lap(d, car):
 def telemetry(d, car):
     o = 29 + 59 * car
     v, th, st, br, cl, g, rpm = _TEL.unpack_from(d, o)
-    return dict(v=v, th=th, st=st, br=br, g=g, surf=tuple(d[o + 30:o + 34]), inner=tuple(d[o + 34:o + 38]),
+    return dict(v=v, th=th, st=st, br=br, g=g, drs=d[o + 18], surf=tuple(d[o + 30:o + 34]), inner=tuple(d[o + 34:o + 38]),
                 road=tuple(d[o + 55:o + 59]))
 
 
 def status(d, car):
     o = 29 + 59 * car
     v = _ST.unpack_from(d, o)
-    return dict(tc=v[0], abs=v[1], bb=v[3], fuel=v[5], fuel_laps=v[7], tyre=v[14], actual=v[13], age=v[15])
+    (now, _, got), (top, used) = struct.unpack_from("<fBf", d, o + 37), struct.unpack_from("<2f", d, o + 50)
+    return dict(tc=v[0], abs=v[1], bb=v[3], fuel=v[5], fuel_laps=v[7], tyre=v[14], actual=v[13], age=v[15],
+                bat=(now, used, got, top))                     # 배터리(J): 남은 양, 이 랩에 쓴 양, 이 랩에 채운 양, 채울 수 있는 양
 
 
 def damage(d, car):
     o = 29 + 46 * car
-    return dict(wear=struct.unpack_from("<4f", d, o), wing=max(d[o + 28], d[o + 29]), rwing=d[o + 30])
+    return dict(wear=struct.unpack_from("<4f", d, o), wing=max(d[o + 28], d[o + 29]), rwing=d[o + 30],
+                hurt=list(d[o + 28:o + 34]))                   # 손상(%): 앞날개 왼쪽·오른쪽, 뒷날개, 바닥, 디퓨저, 옆면
 
 
 def setup(d, car):

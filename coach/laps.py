@@ -4,7 +4,7 @@ import time
 from collections import deque
 
 from . import packets as P
-from .const import KEYS, QUALI, RACE
+from .const import KEYS, QUALI, RACE, TEAMS
 
 DEG = math.degrees
 FIELDS = ("d", "t", "v", "th", "br", "st", "g", "sf", "sr", "wr", "wf", "yr", "x", "z", "tf", "tr",
@@ -32,6 +32,8 @@ class Lap:
         self.bb = {}
         self.tc = {}                  # 트랙션 컨트롤(0 끔, 1 중간, 2 전체)마다 몇 번 왔는지
         self.wing = 0
+        self.hurt = None
+        self.bat = self.ti = None     # 배터리와 타이어 속 온도: (랩을 시작할 때, 마지막으로 온 값)
 
     def add(self, r):
         s = self.s
@@ -60,7 +62,7 @@ class Session:
         self.setup_new = False
         self.stat = {}
         self.wear = None
-        self.wing = 0
+        self.wing, self.hurt = 0, None
         self.open = False             # 액티브 윙이 직선 모드인지
         self.lap = None
         self.wait = None              # 랩타임이 확정되기를 기다리는 랩
@@ -80,8 +82,9 @@ class Session:
 class Recorder:
     """신호를 받아 완주한 랩을 on_lap(session, lap, time_ms)으로 넘긴다."""
 
-    def __init__(self, on_lap, on_setup=None):
-        self.on_lap, self.on_setup = on_lap, on_setup
+    def __init__(self, on_lap, on_setup=None, on_quit=None):
+        """on_quit(session, lap, 거리): 끝내지 않고 그만둔 랩"""
+        self.on_lap, self.on_setup, self.on_quit = on_lap, on_setup, on_quit
         self.s = None
         self.live = {}
         self.t, self.gaps = 0.0, deque(maxlen=300)      # 마지막 신호의 게임 시각과, 신호 사이의 간격(초)
@@ -99,6 +102,7 @@ class Recorder:
         if self.s is None or self.s.uid != h.uid:
             if h.uid == 0:
                 return
+            self._quit(self.s)
             self.s = Session(h.uid, h.game)
         s, me = self.s, h.me
         if me >= P.CARS:
@@ -147,7 +151,7 @@ class Recorder:
             s.stat = P.status(d, me)
         elif h.id == 10:
             v = P.damage(d, me)
-            s.wear, s.wing = v["wear"], v["wing"]
+            s.wear, s.wing, s.hurt = v["wear"], v["wing"], v["hurt"]
         elif h.id == 3 and d[29:33] == b"SEND":
             self._flush(s)
 
@@ -173,6 +177,8 @@ class Recorder:
                     s.wait = None
                 else:
                     s.wait = (old, s.prev_last, time.monotonic())
+            else:
+                self._quit(s)
             s.lap = self._begin(s, L["num"])
         lap = s.lap
         if L["last"]:
@@ -180,6 +186,7 @@ class Recorder:
         # 퀄리에서는 아웃랩과 플라잉 랩의 번호가 같다(아웃랩 동안 랩타임은 0). 기록이 다시 0부터 시작하면 새 랩으로 본다.
         d = lap.s["d"]
         if d and (L["cur"] == 0 or L["ld"] < 0 or (L["cur"] < 1500 and L["ld"] < 150 and d[-1] > 1000)):
+            self._quit(s)
             lap = s.lap = self._begin(s, L["num"])
         # 랩이 바뀐 직후 몇 프레임은 지난 랩의 표시가 남아 있다
         if L["cur"] > 300 and L["ld"] > 20:
@@ -208,6 +215,8 @@ class Recorder:
                 lap.tyre, lap.actual, lap.age = st["tyre"], st["actual"], st["age"]
             lap.bb[st["bb"]] = lap.bb.get(st["bb"], 0) + 1
             lap.tc[st["tc"]] = lap.tc.get(st["tc"], 0) + 1
+            lap.bat = (lap.bat or (st["bat"],))[0], st["bat"]
+        lap.ti, lap.hurt = (lap.ti or (T["inner"],))[0:1] + (T["inner"],), s.hurt
         lap.wear1 = s.wear or lap.wear1
         lap.wing = max(lap.wing, s.wing)
         if T["br"] > .05:                               # 게임은 브레이크를 밟으면 직선 모드를 닫는다. 닫혔다는 신호를 놓쳐도 열린 채로 두지 않는다
@@ -218,7 +227,7 @@ class Recorder:
             return
         r = dict(d=L["ld"], t=L["cur"], v=T["v"], th=T["th"], br=T["br"], st=T["st"], g=T["g"],
                  tf=(T["surf"][2] + T["surf"][3]) / 2, tr=(T["surf"][0] + T["surf"][1]) / 2,
-                 x=mo["x"] if mo else 0.0, z=mo["z"] if mo else 0.0, sm=float(s.open),
+                 x=mo["x"] if mo else 0.0, z=mo["z"] if mo else 0.0, sm=float(s.open or T["drs"] == 1 and s.team not in TEAMS),      # 2026 시즌 차가 아니면 DRS
                  dirt=any(2 < x < 9 for x in T["road"]))      # 3 바위, 4 자갈, 5 진흙, 6 모래, 7 풀, 8 물
         for k in ("y", "gl", "gg", "gv"):
             r[k] = mo[k] if mo else 0.0
@@ -238,6 +247,15 @@ class Recorder:
         lap.sc = s.info.get("sc") in (1, 2)
         return lap
 
+    def _quit(self, s):
+        """끝내지 않고 다시 시작한 랩. 자주 그만두는 셋업은 끝낸 랩만 보면 멀쩡해 보인다"""
+        lap = s and s.lap
+        if self.on_quit and lap and lap.s["d"] and lap.s["d"][-1] > 300 and not (lap.pit or lap.out or lap.inlap) and lap.setup:
+            try:
+                self.on_quit(s, lap, lap.s["d"][-1])
+            except (ValueError, OverflowError):         # 셋업 신호에 셀 수 없는 값이 있었다. 여기서 멈추면 다음 세션이 열리지 않는다
+                pass
+
     def _end(self, s, lap):
         lap.wear1 = s.wear or lap.wear1
 
@@ -249,6 +267,17 @@ class Recorder:
         if any(b - a > 150 for a, b in zip(d, d[1:])):     # 신호가 크게 끊긴 랩
             return
         self.on_lap(s, lap, ms)
+
+
+def cond(s, lap):
+    """랩의 조건. 셋업의 효과와 섞이지 않게, 나중에 조건이 같은 랩끼리 견주려고 남긴다"""
+    out = {k: s.info.get(k) for k in ("mode", "net", "formula", "weather", "ttemp", "atemp", "assist", "rules")}
+    out.update(abs=s.stat.get("abs"), actual=lap.actual, hurt=lap.hurt, bb=[min(lap.bb), max(lap.bb)] if lap.bb else None, wear0=lap.wear0 and [round(x, 2) for x in lap.wear0])
+    if lap.ti:                                          # 타이어 속 온도(℃): 시작할 때 앞, 뒤, 끝날 때 앞, 뒤
+        out["ti"] = [round((t[i] + t[i + 1]) / 2) for t in lap.ti for i in (2, 0)]
+    if lap.bat:                                         # 배터리(MJ): 시작, 끝, 쓴 양, 채운 양, 채울 수 있는 양
+        out["bat"] = [round(x / 1e6, 2) for x in (lap.bat[0][0], *lap.bat[1])]
+    return {k: v for k, v in out.items() if v is not None}
 
 
 def purpose(info, fuel_laps, forced="auto"):

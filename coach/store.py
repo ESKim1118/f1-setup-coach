@@ -19,6 +19,7 @@ create table if not exists prefs(k text primary key, v text);
 create table if not exists phys(id integer primary key, v text, body blob);
 create table if not exists road(track integer primary key, body blob);
 create table if not exists plan(track integer, car text, purpose text, skey text, ts real, body text, primary key(track, car, purpose, skey));
+create table if not exists outbox(id integer primary key autoincrement, ts real, kind text, k text, no text, body blob, unique(kind, k));
 """
 COLS = ("id ts uid num track length stype purpose car team equal skey setup ms s1 s2 clean why tyre age fuel0 fuel1 "
         "wear corners sums hidden").split()
@@ -40,8 +41,14 @@ class Store:
         self.db.execute("pragma locking_mode=exclusive")      # 보조 파일(-shm)을 쓰지 않는다: 강제로 닫힌 프로그램이 붙잡고 있어도 열린다
         self.db.execute("pragma journal_mode=wal")
         self.db.execute("pragma synchronous=normal")
-        self.db.executescript(SCHEMA)
-        self.db.commit()
+        try:
+            self.db.executescript(SCHEMA)
+            self.db.commit()
+        except sqlite3.OperationalError:                      # 디스크가 가득 차서 새 표(outbox)를 만들지 못했다. 이번에는 메모리에 둔다. 그동안에는 번호도 적지 못하므로 보내지 않는다
+            self.db.rollback()
+            if not self._q("select 1 from sqlite_master where name='plan'"):
+                raise
+            self.db.executescript("pragma temp_store=memory;" + SCHEMA.strip().split("\n")[-1].replace("create table", "create temp table"))
 
     def _q(self, sql, a=()):
         with self.lock:
@@ -69,7 +76,8 @@ class Store:
         return d
 
     def laps(self):
-        return [self._row(r) for r in self._q(f"select {','.join(COLS)} from laps where hidden=0 order by ts, id")]
+        """달린 순서대로. PC 시계가 뒤로 맞춰져도 순서는 바뀌지 않는다"""
+        return [self._row(r) for r in self._q(f"select {','.join(COLS)} from laps where hidden=0 order by id")]
 
     def trace(self, i):
         r = self._q("select trace from laps where id=?", (i,))
@@ -161,6 +169,11 @@ class Store:
     def set_sums(self, i, sums, corners=None):
         self._x("update laps set sums=?, corners=coalesce(?, corners) where id=?", (json.dumps(sums), json.dumps(corners) if corners else None, i))
 
+    def mark(self, i, new):
+        """저장된 수치에 new만 더 적는다. 메모리에서만 고쳐 쓰는 값(old_spins)이 저장된 값을 덮지 않게"""
+        for s, in self._q("select sums from laps where id=?", (i,)):
+            self._x("update laps set sums=? where id=?", (json.dumps({**json.loads(s), **new}), i))
+
     def plans(self):
         """{(트랙, 차, 용도): [추천, ...]} 최근 것부터"""
         out = {}
@@ -181,6 +194,47 @@ class Store:
 
     def set_pref(self, k, v):
         self._x("insert or replace into prefs values(?,?)", (k, json.dumps(v)))
+
+    def last(self):
+        """지금까지 저장한 마지막 랩의 번호"""
+        return self._q("select coalesce(max(id), 0) from laps")[0][0]
+
+    # ---- 보낼 것(send.py). no: 서버가 이 버전에서 받지 않은 것. 다음 버전에서 한 번 더 보낸다
+    def put_out(self, kind, k, body, most=40_000_000):
+        i = self._x("insert or ignore into outbox(ts,kind,k,body) values(?,?,?,?)", (time.time(), kind, k, body))
+        if i % 20 == 0:                                 # 오래 보내지 못해도 끝없이 쌓이지 않게, 오래된 것부터 버린다. 코너 지도는 남은 랩을 읽는 데 필요하다
+            self._x("delete from outbox where kind<>'map' and id in (select id from (select id, sum(length(body)) over (order by id desc) s from outbox) where s>?)", (most,))
+
+    def outbox(self, ver, laps=8, lines=300, size=600_000):
+        """다음에 보낼 묶음: [(번호, 종류, 내용)] 오래된 것부터"""
+        out = []
+        for r in self._q("select id,kind,body from outbox where no is null or no<>? order by id limit ?", (ver, lines)):
+            laps, size = laps - (r[1] == "lap"), size - len(r[2])
+            if out and (laps < 0 or size < 0):
+                break
+            out.append(r)
+        return out
+
+    def sent(self, box, ok=(), no=(), ver="", clear=False):
+        """보내기의 상태(box)를 적으면서, 보낸 줄(ok)을 지우고 서버가 거른 줄(no)에 버전을 적는다. clear: 남은 줄을 모두 지운다. 다 적거나, 하나도 적지 않는다"""
+        with self.lock:
+            try:
+                if clear:                                     # 새 번호는 디스크에 확실히 적힌 다음에 쓴다: 전원이 꺼져 번호를 잃으면 그 번호로 보낸 것을 지울 수 없다
+                    self.db.execute("pragma synchronous=full")
+                self.db.execute("insert or replace into prefs values('sender',?)", (json.dumps(box),))
+                if clear:
+                    self.db.execute("delete from outbox")
+                self.db.executemany("delete from outbox where id=?", [(i,) for i in ok])
+                self.db.executemany("update outbox set no=? where id=?", [(ver, i) for i in no])
+                self.db.commit()
+            except sqlite3.Error:
+                self.db.rollback()
+                raise
+            finally:
+                self.db.execute("pragma synchronous=normal")
+
+    def left(self, ver):
+        return self._q("select count(*) from outbox where kind='lap' and (no is null or no<>?)", (ver,))[0][0]
 
     def close(self):
         with self.lock:

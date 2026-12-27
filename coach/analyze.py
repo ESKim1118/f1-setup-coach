@@ -74,6 +74,27 @@ def grid(s, length, step=5):
     return out
 
 
+def wheels(s, length, step=5):
+    """바퀴가 헛돌거나 잠긴 정도(슬립비)는 칸 안에서 가장 큰 값, 기어는 가장 가까운 값, 타이어 겉 온도는 사이값.
+    휠스핀과 잠김으로 세는 기준을 나중에 바꿔도 다시 셀 수 있게 남긴다"""
+    d, out = s["d"], {k: [] for k in ("wr", "wf", "g", "tf", "tr")}
+    lo = 0
+    for i in range(int(length // step) + 1):
+        x = i * step
+        while lo < len(d) - 1 and d[lo] < x - step / 2:
+            lo += 1
+        hi = lo + 1
+        while hi < len(d) and d[hi] < x + step / 2:
+            hi += 1
+        j = min(range(max(0, lo - 1), hi), key=lambda q: abs(d[q] - x))
+        for k in ("wr", "wf"):
+            out[k].append(round(max(-3.0, min(3.0, max(s[k][lo:hi], key=abs))), 2))
+        out["g"].append(s["g"][j])
+        for k in ("tf", "tr"):
+            out[k].append(round(s[k][j]))
+    return out
+
+
 def _smooth(a, w):
     n, out, acc = len(a), [], [0.0]
     for x in a:

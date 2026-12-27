@@ -1,7 +1,7 @@
 """지금 셋업의 문제를 점수로 바꾸고, 가장 도움이 될 한두 칸을 고른다."""
 import math
 
-from .const import GROUP, KEYS, LIMIT, NAME, RACE_KEYS, STEP, fmt
+from .const import GROUP, KEYS, LIMIT, NAME, STEP, fmt
 from .effect import WHERE
 from .model import CLEAN, IDX, N, NOISE, PRIOR, delta
 
@@ -38,24 +38,37 @@ WEIGHT = {
                  lockF=.4, lockR=.6, tf=.3, tr=.4, wearF=.5, wearR=.7, lap=.6),
 }
 STABLE = {"out_slow", "out_mid", "out_fast", "in_rear", "spin", "lockR"}
+FRONT = {"in_us", "mid_us_slow", "mid_us_mid", "mid_us_fast"}
 SPEEDY = {"in_us", "mid_us_slow", "mid_us_mid", "mid_us_fast", "lap"}
-MOVES = dict(FW=(-4, -2, 2, 4), RW=(-6, -4, -2, 2, 4, 6), on=(-4, -2, 2, 4), off=(-3, -2, -1, 1, 2, 3), FS=(-8, -4, 4, 8),
-             RS=(-10, -5, 5, 10), FA=(-3, -2, -1, 1, 2, 3), RA=(-4, -3, -2, -1, 1, 2, 3, 4), FRH=(-1, 1, 2), RRH=(-2, -1, 1),
+# 추천 하나에서 한 항목을 바꾸는 폭(칸). 윙은 세 칸까지: 점수는 폭에 비례해서, 넓게 두면 직선을 잃으면서도 윙만 크게 옮기라고 하게 된다. 조금씩 바꿔 가며 다른 항목과 나눠 고친다
+MOVES = dict(FW=(-3, -2, -1, 1, 2, 3), RW=(-3, -2, -1, 1, 2, 3), on=(-2, -1, 1, 2), off=(-3, -2, -1, 1, 2, 3), FS=(-5, -3, 3, 5),
+             RS=(-5, -3, 3, 5), FA=(-3, -2, -1, 1, 2, 3), RA=(-3, -2, -1, 1, 2, 3), FRH=(-1, 1), RRH=(-1, 1),
              BB=(-2, -1, 1, 2), FT=(-2, -1, 1, 2), RT=(-2, -1, 1, 2))
 TURN = {"FW", "RW", "off", "RS", "FA", "RA", "FRH", "RRH"}
+WING = 6                                                    # 추천을 여러 번 따라도 뒤 윙은 내가 고른 값에서 이만큼(칸)까지만 옮긴다
+# 내가 고른 값(home)에서 한 번에 바꾸는 폭만큼 옮길 때마다, 그쪽으로 더 옮기는 이득을 이만큼으로 줄여서 본다. 한 항목만 계속 옮기지 않고 여러 항목으로 나눠 고치게 한다:
+# 항목 하나의 효과가 계산과 달라도 덜 틀리고, 달리면서 확인하기도 쉽다. 뒤 윙은 직선 속도를 잃으므로 더 줄인다
+LESS = dict({k: .7 for k in KEYS}, RW=.5)
+WORTH = .02                                                 # 앞 셋업에서 고른 문제를 다시 키우는 변경은 계산상 이만큼(초)은 빨라져야 권한다
 # ---- 차의 계산(effect)이 있을 때. 변화가 작아도 믿을 수 있어서, 문제의 크기 × 줄어드는 양으로 점수를 매긴다
-FAR = dict(MOVES, FW=(-10, -5, -2, 2, 5, 10), RW=(-15, -10, -6, -3, 3, 6, 10, 15), BB=(-3, -2, -1, 1, 2, 3))
 SCALE = dict({q: .3 for q in WHERE}, top=1.0, brk=1.0)       # 점수 1에 해당하는 변화(°, km/h, m)
 CALM = dict({q: .3 if q in STABLE else .1 for q in WHERE}, top=0.0, brk=0.0)      # 문제가 없어도 이만큼은 챙긴다. 안정성을 앞이 도는 것보다 먼저
 # 계산한 변화가 이보다 작으면 좋아진다고도 나빠진다고도 말하지 않는다. 시험 주행에서 미끄럼은 0.06°, 휠스핀은 0.05초보다 작으면 방향이 반도 안 맞았다
 SMALL = dict({q: .06 for q in WHERE}, spin=.05, lap=.01, top=.1, brk=.1)
+LITTLE = .01                                                # 고른 문제를 줄인다고 볼 가장 작은 변화(°). 한 번은 랩마다의 차이보다 작아도, 방향이 맞으면 몇 번에 걸쳐 쌓인다
+# 트랙션 컨트롤 없이 밟고 나갈 때 뒤가 더 미끄러지는 비율(Effect.exit)이 실제 탈출의 미끄럼에는 이만큼 나타난다고 본다. 시험은 시속 130km에서 핸들을 그대로 두고
+# 풀스로틀로 밟은 것이고, 2단 코너에서는 셋업에 따른 차이가 보이지 않았다. 고를 때만 쓰고, 화면의 예상에는 넣지 않는다
+SPIN = dict(out_slow=.06, out_mid=.2, out_fast=.14)
 # 이만큼(점수 1 = 랩타임 0.12초)은 좋아지고, 나아질 확률이 이보다 높아야 권한다.
 # .3과 .7에서는 작은 변경이 여럿 남아 있어도 일찍 멈췄다. 가상 주행 70번에서 끝까지 따라간 셋업이 이 값에서 더 좋았고, 시험 주행 243쌍에서 맞은 비율은 92%에서 90%로 거의 같았다
-LEAST, SURE = .2, .65
+LEAST, SURE = .07, .65
+ALIKE = .03                                                 # 고른 문제를 고치는 변경은 점수가 이만큼 안에서 비슷하면 더 큰 폭으로 권한다. 한 칸은 달려 봐도 느낄 수 없고, 맞는지 확인할 수도 없다
+STEAD = 1 / 3, .5                                          # 뒤 윙을 세우는 대신, 잃는 랩타임이 없는 다른 항목이 고른 문제를 윙의 이만큼은 줄이면 그것부터 한다(아직 안 옮긴 항목, 한 번 옮긴 항목)
+NEED = .03, .06, .04                                        # 처음 고르는 것(앞이 안 돌고 뒤에 여유가 있을 때, 보통)과, 이어서 고르는 것이 넘어야 할 점수
 WORSE, CLEAR = .3, .7                                       # 바꾼 뒤의 판정: 이만큼 나빠지고 이만큼 확실해야 나빠졌다고, 이만큼 확실해야 좋아졌다고 한다
 COST = dict(FRH=.09, RRH=.09, BB=.03, FS=.03, on=.03)      # 차고는 바닥이 닿을 수 있어 마지막에
 # 저울(-1 안정 ~ +1 속도)과 랩타임. 계산상 느려지는 변경은 권하지 않는다. 하나만 예외다:
-# 뒤가 불안한 문제를 줄이는 변경은 한 번의 추천에서 이만큼(초)까지 내준다. 잰 값이 "나쁨"에 이르렀거나 직접 고른 문제면 다, 덜 심하면 그만큼 적게.
+# 뒤가 불안한 문제를 줄이는 변경은 내가 고른 셋업(home)보다 모두 합쳐 이만큼(초)까지 내준다: 추천을 여러 번 따라가도 더 쌓이지 않는다. 잰 값이 "나쁨"에 이르렀거나 직접 고른 문제면 다, 덜 심하면 그만큼 적게.
 # 가운데 MID, 안정 끝 GIVE, 속도 쪽으로 NONE만큼 가면 0. EPS: 화면에 안 보이는(0.01초 안 되는) 크기라 느려진 것으로 보지 않는다
 # NEAR: 내줄 수 있는 양에 더해도 화면(0.01초 자리)에는 같은 값으로 보이는 크기. 여러 항목을 한꺼번에 다시 계산하면 이만큼은 달라질 수 있다
 GIVE, MID, NONE, EPS, NEAR = .1, .03, .5, .005, .004
@@ -63,6 +76,16 @@ GIVE, MID, NONE, EPS, NEAR = .1, .03, .5, .005, .004
 # 레이스는 앞차와 타이어 아끼기 때문에 랩을 더 달려도 RACE(초)쯤 다르게 나온다(스틴트 40개의 앞뒤 반쪽)
 # 타이어가 닳는 빠르기는 그날그날 달라서, 견주는 랩들의 타이어 나이가 한 랩 다를 때마다 WORN(초)씩 덜 확실하다
 SIT, LATE, DAYS, RACE, WORN = 5400, 3 * 86400, .75, .45, .06
+
+
+def drain(d):
+    """이 변화(d)에서 코너에서 버는 것을 빼지 않고 센, 잃는 랩타임(초). 내 랩에서 배운 보정이 좋게 나와도 직선에서 잃는 것보다 작게 보지 않는다: 운전이 나아져 빨라진 것일 수 있고, 직선의 손해는 그대로 남는다"""
+    return max(d["loss"], d["st"])
+
+
+def toll(d):
+    """이 변화(d)로 잃는다고 볼 랩타임(초). 느려질 것으로 보이면 코너에서 버는 것은 빼지 않는다: 안정을 위해 늘린 그립은 덜 미끄러지는 데 쓰고, 직선의 손해는 그대로 남는다"""
+    return d["lap"] if d["lap"] <= 0 else max(d["lap"], drain(d))
 
 
 def allow(bias):
@@ -79,7 +102,7 @@ FEEL_GROUPS = [
     ("속도", [("top", "최고 속도 올리기", ("top",)), ("slow", "안정적인데 느림", ())]),
     ("타이어", [("wearF", "앞이 빨리 닳음", ("wearF", "tf")), ("wear", "뒤가 빨리 닳음", ("wearR", "tr"))]),
 ]
-FEEL = {k: (f"{g}: {n}", ms) for g, L in FEEL_GROUPS for k, n, ms in L}
+FEEL = {k: (f"{g}({n})" if g in ("뒤가 불안함", "앞이 안 돎") else f"{g} {n}" if k == "brake" else n, ms) for g, L in FEEL_GROUPS for k, n, ms in L}
 FEEL["good"] = ("이 셋업 좋음", ())
 # 예전 버튼 → 새 버튼
 OLD_FEEL = dict(us=("us_in", "us_slow", "us_mid"), rear_out=("rear_slow", "rear_mid"))
@@ -111,6 +134,17 @@ def weights(purpose, bias, slack=0.0, felt=()):
         elif k in SPEEDY:
             w[k] *= (1 + .4 * bias) * (1 + slack)
     return w
+
+
+def told(q, v):
+    """화면에 적을 (이름, 변화). 최고 속도는 모자란 만큼으로 세므로 부호를 뒤집어 "최고 속도 +0.5"로 적는다"""
+    return ("최고 속도", -v) if q == "top" else (LABEL.get(q, "랩타임"), v)
+
+
+def signed(v, n=2):
+    """부호를 붙인 수. 반올림해서 0이면 ±"""
+    t = f"{abs(v):.{n}f}"
+    return ("±" if not float(t) else "+" if v > 0 else "−") + t
 
 
 def apply_feel(m, feels, lev):
@@ -188,7 +222,21 @@ class Advisor:
                 out[k] = v + mu
                 d[k], s[k] = mu, sd
         d["lap"], s["lap"] = f["lap"] if f else B["lap"].predict(x)
+        d.update({k: f[k][0] for k in ("st", "loss") if k in f})
         return out, d, s
+
+    @staticmethod
+    def exits(E, m, x, d, s):
+        """고를 때 쓰는 변화와 오차: 트랙션 컨트롤 없이 밟고 나갈 때 뒤가 더 미끄러지는 몫을 탈출에 더한 것"""
+        r = sum(n * E.exit.get(k, 0.0) for k, n in zip(KEYS, x)) if E else 0.0
+        if not r:
+            return d, s
+        d, s = dict(d), dict(s)
+        for q, y in SPIN.items():
+            if q in d and q in m:
+                d[q] += y * r * m[q]
+                s[q] = math.hypot(s[q], .6 * y * r * m[q])
+        return d, s
 
     def need(self, q, v):
         """이 수치를 얼마나 급하게 고쳐야 하나"""
@@ -206,16 +254,27 @@ class Advisor:
         lap = w["lap"] / .12
         return g - lap * d["lap"], (e * e + (lap * s["lap"]) ** 2) ** .5
 
+    def gain(self, car, purpose, bias, m, x, E):
+        """이 셋업에서 x칸 바꾸면 계산상 얼마나 나아지는지(점수). 나빠지면 0보다 작다"""
+        a, d, s = self.after(self.model.car(car), m, x, E, [0.0] * N)
+        d, s = self.exits(E, m, x, d, s)
+        return self.worth(m, {**a, **{q: m[q] + d[q] for q in SPIN if q in d}}, d, s, weights(purpose, bias))[0]
+
     def pick(self, car, purpose, setup, m, bias=0.0, gap=0.0, slack=0.0, anchor=None, keys=None, skip=(), count=2,
-             race_m=None, tried=None, envelope=None, felt=(), E=None, done=None, race_E=None, left=None, spent=None, ban=(), room=None, cont=None):
+             race_m=None, tried=None, envelope=None, felt=(), E=None, done=None, race_E=None, left=None, spent=None, ban=(), room=None, cont=None, home=None,
+             kept=None, turn=None):
         """바꿀 항목을 하나씩 고른다. 돌려주는 값: [(항목, 칸, 점수 이득, 변화, 오차, 더 나아질 확률)]
 
         E: 이 셋업에서 계산한 변화, done: E를 계산한 셋업과 지금 셋업의 차이(칸). race_E: 레이스 주행의 것
         tried: 바꿨더니 더 나빴던 쪽 {(항목, 올렸는지): (이 값 너머로는 권하지 않는다, 이 값을 넘으면 점수를 낮춘다)}. 없는 값은 None
         left: 여러 번에 나눠 고를 때, 고른 문제 가운데 앞에서 아직 손대지 못한 것(없으면 전부)
-        spent: 이어서 고를 때 앞에서 이미 잃은 랩타임(퀄리 주행으로 계산한 것, 레이스 주행으로 계산한 것)
-        ban: 고르지 않을 (항목, 올리는 쪽인지). room: 뒤의 안정을 위해 잃어도 되는 랩타임(없으면 저울 자리에서 정한다)
+        spent: 추천을 따라오며, 그리고 앞에서 고른 것으로 이미 잃은 랩타임(퀄리 주행으로 계산한 것, 레이스 주행으로 계산한 것)
+        ban: 고르지 않을 (항목, 올리는 쪽인지). 뒤에 값을 붙이면 그 값을 넘는 것만 고르지 않는다. room: 뒤의 안정을 위해 잃어도 되는 랩타임(없으면 저울 자리에서 정한다)
         cont: 앞에서 고른 것에 이어서 더 고를 때, 앞에서 처음 고른 것의 점수(이어서 고르는 것은 처음 고르는 것과 문턱이 다르다)
+        home: 항목마다 내가 고른 값. 여기서 멀어질수록 이득을 줄여서 본다(없으면 지금 셋업)
+        kept: 이어받은 앞 셋업들에서 고른 문제와, 다시 이만큼까지는 커져도 되는 양(None이면 따지지 않는다). 이것을 다시 키우거나 추천으로 옮긴 값을 되돌리는 변경은 권하지 않는다.
+              지금 고른 문제를 줄이는 변경이면 다른 것으로는 그 절반도 못 줄일 때만 권하고, 그때 다시 커지는 문제가 self.again에 남는다
+        turn: 고른 문제 가운데 지난 추천이 손대지 못한 것. 이것부터 고친다
         끝나면 self.end에 고른 뒤의 셋업·수치·칸 수·잃은 랩타임과 고른 것마다 잃어도 된다고 본 양이 남는다(이어서 고를 때 쓴다)"""
         tried = tried or {}
         B = self.model.car(car)
@@ -225,16 +284,54 @@ class Advisor:
         cur, mm, rm, out = dict(setup), dict(m), dict(race_m or {}), []
         felt = set(felt) & set(m)
         left0 = set(felt) if left is None else set(left) & felt
-        todo = set(left0)                              # 고른 문제 중 아직 손대지 않은 것
+        todo = left0 & set(turn or ()) or set(left0)   # 고른 문제 중 아직 손대지 않은 것
         room = allow(bias) if room is None else room   # 안정을 위해 잃어도 되는 랩타임
         lost, lost_r = spent or (0.0, 0.0)             # 지금까지 잃은 양(레이스 주행으로 계산한 것은 따로)
         grants = []                                    # 고른 것마다, 뒤의 안정을 위해 잃어도 된다고 본 랩타임(느려지지 않는 것은 0)
         self.costly = None                             # 고른 문제를 줄이고 권할 만하지만 랩타임을 잃어서 뺀 것 가운데 가장 나은 것
+        self.full = False                              # 느낌을 안 골랐을 때: 권할 만한 것이 있지만 지금까지 내준 랩타임 때문에 뺐는지
         push = max((severity(q, m.get(q), self.lev, m) for q in ("in_us", "mid_us_slow", "mid_us_mid", "mid_us_fast")), default=0) > .6
         sev = lambda q, M_: severity(q, M_.get(q), self.lev, M_)
         done = list(done) if done else [0.0] * N
-        moves = FAR if E else MOVES
-        need = .04 if slack > .3 and (gap > .12 or push) else .09
+        home, seen = home or setup, {}
+        need = NEED[0] if slack > .3 and (gap > .12 or push) else NEED[1]
+
+        def ride(k, n, M_, E_):
+            """지금까지 고른 것에서 k를 n칸 더 바꾸면: (바꾼 뒤의 수치, 고를 때 쓰는 변화와 오차, 계산한 그대로의 변화와 오차)"""
+            x = [0.0] * N
+            x[IDX[k]] = n
+            a, d0, s0 = self.after(B, M_, x, E_, done)
+            d, s = self.exits(E_, M_, x, d0, s0)
+            return {**a, **{q: M_[q] + d[q] for q in SPIN if q in d}}, d, s, d0, s0
+
+        def look(k, n):
+            if (k, n) not in seen:
+                seen[k, n] = ride(k, n, mm, E)
+            return seen[k, n]
+
+        def beyond(k, n):
+            """뒤 윙을 내가 고른 값에서 WING칸보다 더 멀리 옮기는 변경인가. 추천을 여러 번 따라도 윙은 거기까지만 간다"""
+            a, b = cur[k] - home[k], cur[k] + n * STEP[k] - home[k]
+            return k == "RW" and abs(b) > max(WING, abs(a))
+
+        # 예전 버전의 추천으로 너무 멀리 간 뒤 윙은 돌려놓는다
+        shut = lambda k, n: any(b[:2] == (k, n > 0) and (len(b) < 3 or (cur[k] + n * STEP[k] - b[2]) * n > 0) for b in ban)
+        stray = lambda k, n: k == "RW" and (cur[k] - home[k]) * n < 0 and abs(cur[k] - home[k]) > WING
+
+        def undone(k, n):
+            """추천으로 옮긴 값을 도로 내가 고른 값 쪽으로 되돌리는 변경인가. 내 최고 기록보다 느려졌으면 그때 값 쪽으로는 돌아가도 된다"""
+            return (cur[k] - home[k]) * n < 0 and not stray(k, n) and not (anchor and gap > .1 and (anchor[k] - cur[k]) * n > 0)
+
+        def hurt(k, n, a, d):
+            """앞 셋업에서 고른 문제 가운데 이 변경이 다시 키우는 것"""
+            worse_ = lambda q: d[q] > max(LITTLE if q in WHERE else .1 * SCALE[q], kept[q]) if calc(q) else d[q] > 0 if q in CHOSEN else sev(q, a) - sev(q, mm) > .02
+            if not kept or stray(k, n):
+                return set()
+            if E and any(q in kept for q in CHOSEN):   # 최고 속도와 제동은 지금 고르지 않았으면 d에 없다
+                x = [0.0] * N
+                x[IDX[k]] = n
+                d = {**{q: y for q, y in E.move(done, x).items() if q in CHOSEN}, **d}
+            return {q for q in kept if q in d and worse_(q)}
 
         def past(k, n, i):
             """바꿨더니 더 나빴던 쪽으로 다시 가는 변경인가(i=0: 지금과 비슷한 셋업에서, 1: 어떤 셋업에서든)"""
@@ -242,11 +339,12 @@ class Advisor:
             return x is not None and (cur[k] + n * STEP[k] - x) * n > 0
         worse = lambda k, n: E is not None and past(k, n, 0)
         calc = lambda q: E is not None and q in SCALE and (q in E.at or q in CHOSEN)      # 계산으로 구하는 수치인지
+        free = lambda d: E is not None and max(d["lap"], drain(d)) <= EPS      # 잃는 랩타임이 없는 변경인지
 
         def helps(q, k, n, a, d, s):
             """이 변경이 고른 문제 q를 실제로 줄이나. 원래 관계가 있는 항목만 인정한다(우연히 배운 값은 빼고)."""
-            if calc(q):                                # 최고 속도와 제동은 더 확실할 때만
-                return d[q] < -max(.1 * SCALE[q], (.85 if q in CHOSEN else .5) * s[q])
+            if calc(q):                                # 최고 속도와 제동은 더 확실할 때만. 미끄럼은 열에 여섯쯤 맞으면 되고, 랩타임을 잃지 않는 변경은 덜 확실해도 해 볼 만하다: 더 엄하면 오차가 작은 뒤 윙만 남는다
+                return d[q] < -max(.1 * SCALE[q] if q in CHOSEN else LITTLE, (.85 if q in CHOSEN else .1 if free(d) else .25) * s[q])
             pr = PRIOR[q].get(k)
             if not pr:
                 return False
@@ -265,58 +363,79 @@ class Advisor:
         def wrong(q, k, n, d, s):
             """최고 속도나 제동을 원하는데 거꾸로 가는 변경인가"""
             if calc(q):
-                return d[q] > .1 * SCALE[q]
+                return d[q] > .03 * SCALE[q]
             return PRIOR[q].get(k, (0,))[0] * n > 0 and d[q] > -1.5 * s[q]
 
         def cut(q, a):
             """고른 문제 q가 줄어드는 양"""
             return mm[q] - a[q] if calc(q) else sev(q, mm) - sev(q, a)
 
-        def over(k, n, a, d, s, lap=None, had=None):
+        # 내가 고른 값에서 이미 그쪽으로 옮긴 만큼 이득을 줄여서 본다(LESS)
+        fade = lambda k, n: LESS[k] ** max(0.0, (cur[k] - home[k]) / STEP[k] / max(MOVES[k]) * (1 if n > 0 else -1))
+
+        def eases(c):
+            """후보 c가 고른 문제를 줄이는 정도(문제마다 다른 단위를 맞춘 것). 가장 많이 줄이는 문제로 본다"""
+            return max((cut(q, c[5]) / (SCALE[q] if calc(q) else 1) for q in todo), default=0.0)
+
+        def instead(x, c):
+            """뒤 윙을 세우는 변경 c 대신 할 만한 변경인가. 직선에서 잃지 않으면서 고른 문제를 윙의 STEAD만큼은 줄이는 것(이미 두 번 옮긴 항목은 빼고). 덤으로 고를 때는 윙이 줄이는 문제마다 그래야 한다"""
+            f = fade(*x[:2])
+            part = STEAD[f < 1]
+            return f > .5 and (eases(x) >= part * eases(c) if todo else all(cut(q, x[5]) >= part * cut(q, c[5]) for q in felt if calc(q) and cut(q, c[5]) > LITTLE))
+
+        def over(k, n, a, d, s, rd=None, had=None):
             """이 변경이 계산상 랩타임을 너무 잃나. 뒤가 불안한 문제를 줄이는 변경만, 그 문제가 심한 만큼(직접 골랐으면 다) room까지 잃어도 된다"""
-            lap = (d["lap"] if E else d["lap"] - s["lap"]) if lap is None else lap      # 계산이 없는 차는 일반적인 경향으로도 뚜렷이 느려질 때만 막는다
-            if lap <= 0:                               # 느려지지 않는 변경은 앞에서 얼마를 내줬든 막지 않는다
+            net = (rd or d)["lap"] if E else d["lap"] - s["lap"]      # 계산이 없는 차는 일반적인 경향으로도 뚜렷이 느려질 때만 막는다
+            if net <= 0:                               # 느려지지 않는 변경은 앞에서 얼마를 내줬든 막지 않는다
                 return False
+            lap = toll(rd or d) if E else net
             bad = max((1.0 if q in felt else sev(q, mm) for q in STABLE if q in d and helps(q, k, n, a, d, s)), default=0.0)
-            return (lost if had is None else had) + max(0.0, lap) > max(EPS, room * min(1.0, bad) + NEAR)
+            had = lost if had is None else had
+            if had + lap <= max(EPS, room * min(1.0, bad) + NEAR):
+                return False
+            return net > EPS or had + lap > max(EPS, room + NEAR)      # 다른 문제를 고치는 변경은 하나로는 느려지는 것이 눈에 안 보일 때만. 직선 손해까지 모두 세어 room까지다
 
         def most(q, used):
             """남은 후보 중 하나로 고른 문제 q를 가장 많이 줄이는 양"""
             v = 0.0
             for k in keys:
-                for n in moves[k]:
-                    if k not in used and (k, n > 0) not in ban and LIMIT[k][0] <= cur[k] + n * STEP[k] <= LIMIT[k][1] and not (k == "FRH" and n < 0 and not E.sure) and not worse(k, n):
-                        x = [0.0] * N
-                        x[IDX[k]] = n
-                        a, d, s = self.after(B, mm, x, E, done)
+                for n in MOVES[k]:
+                    if k not in used and not shut(k, n) and not beyond(k, n) and LIMIT[k][0] <= cur[k] + n * STEP[k] <= LIMIT[k][1] and not (k == "FRH" and n < 0 and not E.sure) and not worse(k, n):
+                        a, d, s, *_ = look(k, n)
                         if q in d and helps(q, k, n, a, d, s) and not over(k, n, a, d, s):      # 권할 수 있는 것 가운데서
                             v = max(v, cut(q, a))
             return v
 
+        high = "top" in todo and "RW" in keys and stray("RW", -1)      # 예전 버전의 추천으로 멀리 올린 뒤 윙이 있으면 최고 속도는 그 윙부터 내린다
         self.second = None                             # 고른 문제에 그나마 나은 변경(권할 만하지는 않은 것)
+        self.again = {}                                # 고른 항목 → 그것이 다시 키우는, 앞 셋업에서 고른 문제
         self.held = set()                              # 권할 만하지만 지난번에 더 나빴던 쪽이라 뺀 항목
-        for step in range(count):
+        while len(out) < count:
             base = self.score(rm, wr) * .6 if wr else 0
-            best = None
+            tops = ([], []), ([], [])                  # 항목마다 가장 나은 변경과, 잃는 랩타임이 없는 것 가운데 가장 나은 변경. 앞의 짝은 앞 셋업에서 고른 문제를 건드리지 않는 것, 뒤의 짝은 다시 키우거나 추천으로 옮긴 값을 되돌리는 것
+            seen.clear()
             used = {k for k, *_ in out}
             much = {q: most(q, used) * (.5 if q in CHOSEN else .2 if calc(q) else .3) for q in todo} if E else {}
             for k in keys:
                 if k in used or (out and GROUP[k] == GROUP[out[0][0]] and GROUP[k] != "arb"):
                     continue
-                lo, hi = LIMIT[k]
-                for n in moves[k]:
+                (lo, hi), row = LIMIT[k], []
+                for n in MOVES[k]:
                     v = cur[k] + n * STEP[k]
-                    if not lo <= v <= hi or (k, n > 0) in ban or (E and k == "FRH" and n < 0 and not E.sure):      # 차고를 잰 적이 없으면 앞을 더 낮추라고 하지 않는다
+                    if not lo <= v <= hi or shut(k, n) or beyond(k, n) or (E and k == "FRH" and n < 0 and not E.sure):      # 차고를 잰 적이 없으면 앞을 더 낮추라고 하지 않는다
                         continue
-                    x = [0.0] * N
-                    x[IDX[k]] = n
-                    a, d, s = self.after(B, mm, x, E, done)
-                    if todo and not any(helps(q, k, n, a, d, s) and cut(q, a) >= much.get(q, 0) for q in todo):
+                    a, d, s, d0, s0 = look(k, n)
+                    if todo and not any(helps(q, k, n, a, d, s) and cut(q, a) >= (0 if high and k == "RW" else much.get(q, 0)) for q in todo):
                         continue                       # 고른 문제를 거의 못 고치면서 다른 이득으로 올라온 것도 뺀다
                     if any(q in felt and wrong(q, k, n, d, s) for q in CHOSEN) and not any(helps(q, k, n, a, d, s) for q in felt):
                         continue                       # 최고 속도를 원하는데 윙을 더 세우는 식의 거꾸로 된 변경은 확실히 배웠을 때만
                     if felt and not todo and any(undo(q, k, n, a, d, s) for q in felt) and not any(helps(q, k, n, a, d, s) for q in felt):
                         continue                       # 덤으로 고르는 것이 고른 문제를 되돌리면 안 된다
+                    if not E and felt & FRONT and not todo and any(d.get(q, 0.0) > SMALL[q] for q in FRONT):
+                        continue                       # 앞이 안 돈다고 했으면 다른 코너에서라도 앞을 더 둔하게 하는 것은 덤으로 고르지 않는다(계산이 없는 차)
+                    sore, cure = hurt(k, n, a, d), any(helps(q, k, n, a, d, s) for q in felt)
+                    if kept is not None and not cure and (undone(k, n) or sore and d["lap"] + (0 if E else s["lap"]) > -WORTH):
+                        continue
                     slow = over(k, n, a, d, s)         # 계산상 랩타임을 잃는 변경은 권하지 않는다(아래에서 뺀다)
                     bar = worse(k, n)                  # 바꿨더니 더 나빴던 쪽으로는 다시 권하지 않는다
                     if bar and (out or todo):
@@ -339,8 +458,8 @@ class Advisor:
                     else:
                         g -= w["lap"] * d["lap"] / .12
                     if wr:
-                        ra, rd, rs = self.after(B, rm, x, race_E, done)
-                        slow = slow or bool(race_E) and over(k, n, a, d, s, rd["lap"], lost_r)      # 레이스 주행으로 계산해도 느려지면 안 된다
+                        ra, rd, rs, *_ = ride(k, n, rm, race_E)
+                        slow = slow or bool(race_E) and over(k, n, a, d, s, rd, lost_r)      # 레이스 주행으로 계산해도 느려지면 안 된다
                         g -= .6 * self.score(ra, wr)
                         if race_E and E:
                             g1, e1 = self.worth(rm, ra, rd, rs, dict(wr, lap=0.0))
@@ -349,9 +468,9 @@ class Advisor:
                         g += g0
                         p = chance(g0 + gf, e0)
                         if todo and not out and (not self.second or p > self.second[4]):
-                            self.second = (k, n, d, s, p)
+                            self.second = (k, n, d0, s0, p)
                         if any(helps(q, k, n, a, d, s) for q in felt):
-                            if p < .55:                # 고른 문제를 줄이는 것은 절반보다 조금만 나아도 해 볼 만하다
+                            if p < (.5 if free(d) else .55) and not (high and k == "RW"):      # 고른 문제를 줄이는 것은 절반보다 조금만 나아도 해 볼 만하다
                                 continue
                         elif g0 < LEAST or p < SURE:   # 덤으로 고르는 것은 느낌을 안 골랐을 때만큼 확실해야 한다
                             continue
@@ -364,22 +483,27 @@ class Advisor:
                     for q in CHOSEN:                   # 아직 모르는 효과는 직접 해 보고 배우도록 시험 값을 쳐 준다
                         if q in mm and not calc(q) and PRIOR[q].get(k, (0,))[0] * n < 0:
                             g += w[q] * min(.8 * s[q], 1.0) / (self.lev[q][1] - self.lev[q][0])
-                    g -= COST.get(k, .015) + .012 * abs(n) / max(moves[k])
+                    if g > 0:
+                        g *= fade(k, n)
+                    g -= COST.get(k, .015) + .012 * abs(n) / max(MOVES[k])
                     if anchor and gap > .1:            # 내가 빨랐던 셋업 쪽이면 가산(안정성에 여유가 있을 때 더)
                         far = (anchor[k] - cur[k]) / STEP[k]
                         if far * n > 0 and abs(far) >= 1 and abs(n) <= abs(far) + 1:
                             g += (.10 + .30 * slack) * min(1, gap / .35) * min(1.0, abs(n) / max(2, abs(far) * .4)) * (1 if k in TURN else .25) * (.5 if E else 1)
                     if slack and gap > .1 and not E:   # 안정적인데 느리면 앞이 더 도는 쪽을 산다
-                        if k == "RW" and n < 0:        # 윙은 직선 속도에 손해가 없었고(측정) 안정감의 바탕이라 나중에 뺀다
+                        if k == "RW" and n < 0:        # 윙은 안정감의 바탕이라 나중에 뺀다
                             g -= .15
                         g -= 1.6 * slack * min(1, gap / .3) * (.5 * d.get("mid_us_slow", 0) + .5 * d.get("mid_us_mid", 0) + .6 * d.get("in_us", 0))
                     if envelope:                       # 정해 둔 범위를 벗어날수록 조심한다
                         lo2, hi2 = envelope[k]
                         out0, out1 = max(lo2 - cur[k], cur[k] - hi2, 0), max(lo2 - v, v - hi2, 0)
-                        g -= .30 * (out1 - out0) / STEP[k] / max(MOVES[k])
+                        # 계산이 없는 차에서 범위 안으로 돌아온다는 것만으로는 이득이 아니다(아는 효과는 모두 손해인데 권하게 된다)
+                        g -= .30 * (out1 - out0 if E else max(0.0, out1 - out0)) / STEP[k] / max(MOVES[k])
                     if slow:
                         if E and any(helps(q, k, n, a, d, s) for q in felt) and g >= (-.3 if todo else need) and (not self.costly or g > self.costly[4]):
-                            self.costly = (k, n, d, s, g)
+                            self.costly = (k, n, d0, s0, g)
+                        if E and not (felt or out) and g > need and not over(k, n, a, d, s, None, 0.0) and not (wr and race_E and over(k, n, a, d, s, rd, 0.0)):
+                            self.full = True
                         continue
                     if bar:
                         if g > need:
@@ -387,54 +511,80 @@ class Advisor:
                         continue
                     if past(k, n, 1):
                         g -= .25
-                    if best is None or g > best[2]:
-                        best = (k, n, g, d, s, a, p if E else None)
-            if not best and todo and out:              # 남은 문제를 풀 항목이 없으면 나머지에서 고른다
+                    row.append((k, n, g, d, s, a, p if E else None, d0, s0, sore if cure else set(), cure and kept is not None and undone(k, n)))
+                for i, j in ((i, j) for i in (0, 1) for j in (0, 1)):
+                    L_ = [c for c in row if bool(c[9] or c[10]) == i and (not j or free(c[3]))]
+                    top = max(L_, key=lambda c: c[2], default=None)
+                    if top:
+                        tops[i][j].append((math.inf if high and k == "RW" else top[2],
+                                           max((c for c in L_ if c[1] * top[1] > 0 and c[2] >= top[2] - ALIKE), key=lambda c: abs(c[1])) if E and todo else top))
+            if not (tops[0][0] or tops[1][0]) and todo and out:      # 남은 문제를 풀 항목이 없으면 나머지에서 고른다
                 todo = set()
                 continue
-            if not best or best[2] < (-.3 if todo else need if not out and cont is None else max(.07, .3 * (out[0][2] if out else cont)) if not felt else .03):
+            least = -.3 if todo else need if not out and cont is None else max(NEED[2], .3 * (out[0][2] if out else cont)) if not felt else .03
+            best, most_ = [], []
+            for L_, F_ in tops:
+                c = max((x for x in L_ if x[1][2] >= least), key=lambda x: x[0], default=(0, None))[1]
+                most_.append(eases(c) if c else 0.0)
+                if c and felt and c[0] == "RW" and c[1] > 0 and not free(c[3]):      # 뒤 윙을 세우면 직선에서 잃는다. 그 대신 할 만한 다른 항목이 있으면 그것부터
+                    c = max((x for x in F_ if x[1][2] >= least and instead(x[1], c)), key=lambda x: x[0], default=(0, c))[1]
+                best.append(c)
+            # 앞 셋업에서 고른 문제를 건드리지 않는 것이 먼저다. 그것으로는 지금 고른 문제를 절반도 못 줄이면 다른 쪽을 권하고, 다시 커질 수 있다고 적는다
+            best = best[1] if best[1] and (not best[0] or todo and not (high and best[0][0] == "RW") and most_[0] < .5 * eases(best[1])) else best[0]
+            if not best and todo != left0 and todo and not out:      # 지난번에 못 고친 문제를 이번에도 못 고치면 고른 것 모두에서 찾는다
+                todo = set(left0)
+                continue
+            if not best:
                 break
-            k, n, g, d, s, a, p = best
-            out.append((k, n, g, d, s, p))
-            dl = max(0.0, d["lap"] if E else d["lap"] - s["lap"])
+            k, n, g, d, s, a, p, d0, s0, sore, _ = best
+            high = False
+            if sore:
+                self.again[k] = sore
+            out.append((k, n, g, d0, s0, p))
+            dl = max(0.0, toll(d) if E else d["lap"] - s["lap"])
             lost += dl
             grants.append(room * min(1.0, max((1.0 if q in felt else sev(q, mm) for q in STABLE if q in d and helps(q, k, n, a, d, s)), default=0.0)) if dl > 0 else 0.0)
             cur[k] = round(cur[k] + n * STEP[k], 1)
             left0 = {q for q in left0 if not helps(q, k, n, a, d, s)}
-            todo &= left0
+            todo = todo & left0 or set(left0)
             mm = a
-            x = [0.0] * N
-            x[IDX[k]] = n
             if wr:
-                rm, rd, _ = self.after(B, rm, x, race_E, done)
-                lost_r += max(0.0, rd["lap"]) if race_E else 0.0
+                rm, rd, *_ = ride(k, n, rm, race_E)
+                lost_r += max(0.0, toll(rd)) if race_E else 0.0
             done[IDX[k]] += n
         self.left = left0
         self.end = dict(setup=cur, m=mm, rm=rm if wr else None, done=done, lost=lost, lost_r=lost_r, grants=grants)
         return out
 
     def reason(self, m, p, w, felt, E):
-        """계산으로 고른 항목의 이유: 점수에 가장 크게 기여한 것부터. felt: 고른 문제 가운데 이번 추천을 모두 합치면 알아볼 만큼 줄어드는 것"""
-        k, n, g, d, s, c = p
+        """계산으로 고른 항목의 이유: 점수에 가장 크게 기여한 것부터. felt: 고른 문제 가운데 이번 추천이 줄이는 것. 화면에 적는 변화는 계산한 그대로다"""
+        k, n, g, d0, s0, c = p
+        x = [0.0] * N
+        x[IDX[k]] = n
+        d, s = self.exits(E, m, x, d0, s0)
         L = [(-w[q] * self.need(q, m[q] + d[q] / 2) * d[q] / SCALE[q], q) for q in SCALE if q in d and w.get(q)]
         L.append((-w["lap"] * d["lap"] / .12, "lap"))
         for q in ("spin", "lockF", "lockR", "tf", "tr", "wearF", "wearR"):
             if q in d and w.get(q) and k in PRIOR[q]:  # 원래 관계가 있는 항목만 이유로 든다
                 b = {**m, q: m[q] + d[q]}
                 L.append((w[q] * (severity(q, m[q], self.lev, m) - severity(q, b[q], self.lev, b)), q))
-        own = lambda v, q: q in felt and v > 0 and (q not in SCALE or d[q] < -max(.1 * SCALE[q], .5 * s[q]))
-        L = sorted((x for x in L if abs(d[x[1]]) >= SMALL.get(x[1], .005) or own(*x)), key=lambda x: (own(*x), x[0]), reverse=True)
-        x = [0.0] * N
-        x[IDX[k]] = n
+        least = lambda q: LITTLE if q in WHERE else .005 if q == "lap" else SMALL.get(q, .005)
+        own = lambda v, q: q in felt and v > 0 and (q not in SCALE or d[q] < -max(least(q), .5 * s[q]))
+        L = sorted((y for y in L if abs(d[y[1]]) >= least(y[1]) or own(*y)), key=lambda y: (own(*y), y[0]), reverse=True)
         floor = GROUP[k] in ("height", "susp") and E.low < 2 and E.delta(x)["low"] > .3
         gain, loss = [x for x in L if x[0] > .02], sorted(x for x in L if x[0] < -.02)
         top = gain[0][1] if gain else None
-        dec = lambda q: round(d[q], 3 if q == "lap" else 2)      # 랩타임은 항목 옆에 적는 값과 같은 자리까지 줘야 화면에서 같은 수가 된다
-        eff = [dict(name=LABEL.get(q, "랩타임"), d=dec(q), unit=UNIT[q], good=True) for _, q in gain[:2]]
-        eff += [dict(name=LABEL.get(q, "랩타임"), d=dec(q), unit=UNIT[q], good=False) for _, q in loss[:1]]
-        why = ("바닥이 노면에 끌려 잃는 속도를 줄입니다." if floor else "코너를 조금 더 빠르게 돌 수 있습니다.") if top == "lap" else CURE[top] if top else "조금 나아질 수 있지만, 효과가 작아 달려 봐야 압니다."
-        short = "랩타임 줄이기" if top == "lap" else SHORT[top] if top else "효과 작음"
-        return dict(why=why, short=short, src=f"게임에서 잰 값으로 내 {E.n}랩을 계산", metric=top, eff=eff)
+        dec = lambda q: round(d0[q], 5 if q == "lap" else 2)      # 랩타임은 항목 옆에 적는 값과 같은 자리까지 줘야 화면에서 같은 수가 된다. 반올림은 화면에서 한 번만 한다
+        eff = [dict(zip(("name", "d"), told(q, dec(q))), unit=UNIT[q], good=good) for L_, good in ((gain[:2], True), (loss[:1], False)) for _, q in L_ if dec(q)]
+        why = ("바닥이 노면에 끌려 잃는 속도를 줄입니다." if floor else "직선에서 더 빨라집니다." if d["st"] <= .5 * d["lap"] else "코너를 조금 더 빠르게 돌 수 있습니다.") if top == "lap" \
+            else CURE[top] if top else "조금 나아질 수 있지만, 효과가 작아 달려 봐야 압니다."
+        short, src = "랩타임 줄이기" if top == "lap" else SHORT[top] if top else "효과 작음", f"게임에서 잰 값으로 내 {E.n}랩을 계산"
+        if top in SPIN and top != "out_slow" and d[top] - d0[top] < min(0.0, d0[top]):      # 계산보다 시험에서 잰 것이 큰 까닭이면 그렇게 말한다. 2단 코너에서는 시험해도 달라지지 않았다
+            why += f" 시속 130km 코너를 트랙션 컨트롤 없이 풀스로틀로 나가는 시험에서는 이만큼 바꾸면 뒤가 약 {max(1, round(-100 * n * E.exit[k]))}% 덜 미끄러졌습니다."
+            src = "트랙션 컨트롤을 끄고 게임에서 시험한 값"
+        elif top not in SPIN and n * E.exit.get(k, 0.0) > .05:      # 고를 때 세는 손해는 숨기지 않는다
+            why += f" 대신 트랙션 컨트롤 없이 풀스로틀로 탈출하면 뒤가 더 미끄러질 수 있습니다(시속 130km 코너 시험에서 약 {round(100 * n * E.exit[k])}%)."
+        return dict(why=why, short=short, src=src, metric=top, eff=eff)
 
     def explain(self, car, purpose, setup, m, p, bias=0.0, slack=0.0, gap=0.0, anchor=None, real=None, felt=(), E=None):
         """고른 항목 하나를 말로 푼다."""
@@ -442,7 +592,7 @@ class Advisor:
         w = weights(purpose, bias, 0.0, felt)
         row = dict(k=k, name=NAME[k], frm=fmt(k, setup[k]), to=fmt(k, round(setup[k] + n * STEP[k], 1)), n=n)
         if E:
-            return dict(row, p=round(c, 2), lap=round(d["lap"], 3), **self.reason(m, p, w, felt, E))
+            return dict(row, p=round(c, 2), lap=round(d["lap"], 5), st=round(d["st"], 5), sd=round(s["lap"], 5), **self.reason(m, p, w, felt, E))
         gain, loss = [], []
         for q, dv in d.items():
             if q not in self.lev and q not in ("wearF", "wearR"):
@@ -466,8 +616,9 @@ class Advisor:
             why = f"{'탈출은 안정적인데 ' if slack > .15 else ''}내 최고 기록보다 {real if real is not None else gap:.2f}초 느립니다. 그때 셋업({fmt(k, anchor[k])}) 쪽으로 조금 돌립니다."
             src, short = "내 최고 기록", "내 최고 기록 쪽으로"
         elif not top:
-            why = "안정성에 여유가 있어 앞이 더 잘 돌도록 바꿉니다." if slack else "작은 문제들을 고르게 줄입니다."
-            src, short = "일반적인 경향", "앞이 더 돌게" if slack else "작은 문제 고르게 줄이기"
+            turn = slack and any(d.get(q, 0) < -.03 for q in ("mid_us_mid", "mid_us_slow", "in_us"))      # 정말 앞이 더 도는 변경일 때만 그렇게 말한다
+            why = "안정성에 여유가 있어 앞이 더 잘 돌도록 바꿉니다." if turn else "작은 문제들을 고르게 줄입니다."
+            src, short = "일반적인 경향", "앞이 더 돌게" if turn else "작은 문제 고르게 줄이기"
         else:
             why, short = CURE[top], SHORT[top]
             code = PRIOR[top].get(k, (0, 0, "G"))[2]
@@ -477,10 +628,7 @@ class Advisor:
         q = top or "mid_us_mid"
         if self.model.moved(car, q, IDX[k]) > .25:
             src = "이 차로 달리며 배운 값"
-        if top == "top" and k == "RW":
-            why += " 몬차에서는 윙을 0~50으로 바꿔도 최고 속도가 같았습니다."
-        eff = [dict(name=LABEL[q], d=round(dv, 2), unit=UNIT[q], good=True) for _, q, dv in gain[:2]]
-        eff += [dict(name=LABEL[q], d=round(dv, 2), unit=UNIT[q], good=False) for _, q, dv in loss[:1]]
+        eff = [dict(zip(("name", "d"), told(q, round(dv, 2))), unit=UNIT[q], good=good) for L_, good in ((gain[:2], True), (loss[:1], False)) for _, q, dv in L_]
         # 계산이 없는 차: 점수와 그 오차로 나아질 확률을 어림한다
         e = sum((w[q] * s[q] / (self.lev[q][1] - self.lev[q][0])) ** 2 for q in s if q in self.lev) + (w["lap"] * s["lap"] / .12) ** 2
         return dict(row, why=why, short=short, src=src, metric=top, eff=eff, p=round(chance(max(g, 0), e ** .5), 2))
@@ -591,16 +739,3 @@ def judge(v, a, b, adv, purpose, bias, E, x, F=None, clean=None):
     p, up = chance(g, e), v["dlap"]
     state = "good" if g > .1 and p >= CLEAR and (up is None or up < 0) else "bad" if g < -WORSE and p <= 1 - CLEAR and (up is None or up > 0) else "same"
     return dict(v, state=state, luck=v["state"] == "bad" and state != "bad", p=round(p, 2), lap=round(d["lap"], 3))
-
-
-def race_title(base, race):
-    """파크페르메 이름표: 레이스 때 바꿀 값만 짧게. 예) fw45 ft28.5 rt21"""
-    tag = dict(FW="fw", off="off", BB="bb", FT="ft", RT="rt")
-    p = [f"{tag[k]}{fmt(k, race[k]).replace('.0', '')}" for k in RACE_KEYS if race[k] != base[k]]
-    return " ".join(p) or "no change"
-
-
-def josa(w, a="을", b="를"):
-    """받침에 맞는 조사"""
-    c = ord(w[-1]) - 0xAC00
-    return w + (a if 0 <= c < 11172 and c % 28 else b)

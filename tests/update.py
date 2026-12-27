@@ -18,6 +18,10 @@ def boom(s, t, **k):
     return c(s, t, **k)
 shutil.copy2 = boom; U.apply(d); shutil.copy2 = c
 assert rd(d, U.EXE) == 'old' and rd(d, '_internal/a.dll') == 'old' and rd(d, '_internal/gone.dll') == 'old' and rd(d, '내 기록/coach.db') == '기록' and u.staged() is None and json.load(open(u.mark, encoding='utf8'))['failed']; print('실패하면 되돌리기 OK')
+# 받아 둔 새 프로그램이 켜지지 않는다: 바꾸는 중일 수 있는 동안은 다시 켜 보고, 그 뒤에는 지금 버전을 쓴다. 같은 버전을 스스로 다시 받지 않는다
+d = base(); u = U.Updater(d); u._stage(good, '9.0.0'); n, now = len(ran), U.time.time; t0 = now()
+for dt, ok in ((0, True), (5, True), (U.TRY - 1, True), (U.TRY + 5, False), (U.TRY + 9, False)): U.time.time = lambda dt=dt: t0 + dt; assert U.Updater(d).launch('--x') is ok, dt
+U.time.time = now; assert len(ran) == n + 3 and u.staged() is None and json.load(open(u.mark, encoding='utf8'))['failed'] == '9.0.0' and rd(d, U.EXE) == 'old'; u._stage(good, '9.0.1'); assert u.launch() and 'failed' not in u._mark() and u._mark()['version'] == '9.0.1'; U.apply(d); assert rd(d, U.EXE) == 'new' and not u._mark(); print('켜지지 않는 새 버전은 포기 OK')
 for bad in ('F1/../x.txt', 'F1/_internal/../../x', 'F1/내 기록/coach.db', 'F1/_internal/C:/x', 'x.txt'):
     try: U.Updater(base())._stage(pack([('F1/' + U.EXE, 'n'), ('F1/_internal/a', 'n'), (bad, 'n')]), '9.0.0'); raise SystemExit('막지 못함 ' + bad)
     except ValueError as e: pass

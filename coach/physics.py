@@ -492,13 +492,20 @@ class Ride:
         return [((a / lf) ** PW + (b / lr) ** PW) ** (1 / PW) for a, b in zip(U, V)]
 
     def to(self, S):
-        """셋업 S로 바꿨을 때 곳마다 속도가 얼마나 달라지나(m/s). 운전자는 뒤 한계를 지금과 같은 만큼 쓰고, 앞은 front 만큼만 따라간다고 본다."""
+        """셋업 S로 바꿨을 때 곳마다 속도가 얼마나 달라지나(m/s). 운전자는 뒤 한계를 지금과 같은 만큼 쓰고, 앞은 front 만큼만 따라간다고 본다.
+        코너를 지금 속도 그대로 돌 때의 변화는 still에 남는다: 직선에서 얻거나 잃는 것만이다."""
         self.ready()
         o = self.last = self.car.run(S, self)
-        n, h, v, M = self.n, self.h, self.v, self.M
+        n, v, M = self.n, self.v, self.M
         u = [a + self.car.front * (b - a) for a, b in zip(self.base[0], o[0])]
         de = [a - b for a, b in zip(self._e(u, o[1]), self.e0)]
         dD = [((a - b) * x * x + p - q) / M for a, b, x, p, q in zip(o[2], self.base[2], v, self._slide(o), self.W)]
+        self.still = self._run([0.0] * n, dD)
+        return self._run(de, dD)
+
+    def _run(self, de, dD):
+        """한계 사용률이 de, 끄는 힘이 dD(m/s²)만큼 달라졌을 때 곳마다의 속도 변화"""
+        n, h, v, M = self.n, self.h, self.v, self.M
         ev, ea, vp, K, e0, full = self.ev, self.ea, self.vp, self.K, self.e0, self.full
         L, x = [0.0] * n, 0.0
         for _ in (0, 1):                                      # 두 바퀴 돌아 출발선의 속도까지 이어지게 한다

@@ -79,7 +79,7 @@ def tips(P, setup=None):
     hi, lo = (lambda k: P.get(k, .5) > .65), (lambda k: P.get(k, .5) < .35)
     out = []
     if hi("slide") or hi("thr") and P.get("slide", 0) > .4:
-        out.append("탈출이 흔들리기 쉽습니다. 리어 안티롤바는 낮게, 리어 윙은 높게.")
+        out.append("탈출이 흔들리기 쉽습니다. 리어 안티롤바는 낮게, 프론트 안티롤바는 높게.")
     if hi("trail"):
         out.append("진입 때 뒤가 흔들리면 오프 스로틀 디프를 높게.")
     if lo("slide"):
