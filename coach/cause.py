@@ -29,6 +29,9 @@ def lost(a, b, x):
             out.append("브레이크를 밟음(비교할 랩은 안 밟음)" if z > 0 else "브레이크를 안 밟음")
     add(neg(x["dv"]), 3, "최저 속도 {}km/h 낮음", "최저 속도 {}km/h 높음")
     add(x["dthr"], 15, "풀스로틀이 {}m 늦음", "풀스로틀이 {}m 빠름")
+    p, q = a.get("gear"), b.get("gear")
+    if p and q and p != q and not (x["dv"] is not None and abs(x["dv"]) >= 3 and (p < q) == (x["dv"] < 0)):      # 더 느리게 돌아서 낮은 기어가 된 것은 결과이지 이유가 아니다
+        out.append(f"{q}단 대신 {p}단으로 나감")
     add(neg(x["dvex"]), 4, "탈출 속도 {}km/h 낮음", "탈출 속도 {}km/h 높음")
     add(sub("rs_out"), 1.5, "탈출에서 뒤가 더 미끄러짐", "탈출에서 뒤가 덜 미끄러짐")
     add(sub("us_mid"), 1, "앞이 더 밀림", "앞이 덜 밀림")
@@ -69,15 +72,23 @@ def middle(L, i):
     for k in {k for c in C for k in c}:
         v = [c[k] for c in C if c.get(k) is not None]
         out[k] = A.median(v) if len(v) * 2 > len(C) else None
+    g = [c.get("gear") for c in C]
+    out["gear"] = next((x for x in g if x and g.count(x) * 2 > len(g)), None)      # 기어는 반이 넘는 랩이 쓴 것. 2단과 3단의 중간은 없다
     return out
+
+
+def behind(rows, i, t):
+    """이 코너에서 보통 랩의 시간과 가장 빨랐던 통과. 랩이 모자라면 None"""
+    L = [r for r in rows if i < len(r["corners"]) and r["corners"][i]]
+    return (L, A.median([t(r, i) for r in L]), best_pass(L, i, t)) if len(L) >= MIN else None
 
 
 def driving(rows, i, t):
     """보통 랩이 가장 빨랐던 통과보다 잃는 시간과 그 이유. 뚜렷하지 않으면 None"""
-    L = [r for r in rows if i < len(r["corners"]) and r["corners"][i]]
-    if len(L) < MIN:
+    x = behind(rows, i, t)
+    if not x:
         return None
-    m, b = A.median([t(r, i) for r in L]), best_pass(L, i, t)
+    L, m, b = x
     d = m - t(b, i)
     if d < max(LOSS[0], LOSS[1] * m):
         return None
@@ -122,11 +133,14 @@ def ideal(rows, cmap, t, m=None):
 
 
 def split(rows, rest, cmap, lev, w, t, raw=None):
-    """코너별 판정. 셋업 문제와 운전 문제가 한 코너에 같이 있을 수도 있다. raw: 타이어 마모를 빼지 않은 시간(최고 랩과 견줄 값에 쓴다)"""
-    S, D = [], []
+    """코너별 판정. 셋업 문제와 운전 문제가 한 코너에 같이 있을 수도 있다. raw: 타이어 마모를 빼지 않은 시간(최고 랩과 견줄 값에 쓴다)
+
+    spots: 지도에 쓸 코너마다의 전부. lose: 보통 랩이 가장 빨랐던 통과보다 잃는 시간(뚜렷하지 않아도 그대로)"""
+    S, D, C = [], [], []
     for i, c in enumerate(cmap):
         o = dict(n=c["n"], cn=A.CLASS_NAME[c["c"]])
-        s, d = setup(rows, rest, i, c["c"], lev, w), driving(rows, i, t)
+        s, d, x = setup(rows, rest, i, c["c"], lev, w), driving(rows, i, t), behind(rows, i, t)
+        C.append(dict(o, setup=[{k: y[k] for k in ("name", "hit", "of", "only", "also")} for y in s], drive=d, lose=round(max(0.0, x[1] - t(x[2], i)), 3) if x else None))
         if s:
             S.append(dict(o, **s[0], keys=[x["k"] for x in s]))
         if d:
@@ -134,4 +148,4 @@ def split(rows, rest, cmap, lev, w, t, raw=None):
     S.sort(key=lambda x: -x["w"])
     D.sort(key=lambda x: -x["d"])
     best, x = min((r["ms"] for r in rows), default=None), ideal(rows, cmap, raw or t)
-    return dict(n=len(rows), need=max(0, MIN - len(rows)), setup=S, drive=D, ideal=round(x, 3) if x else None, gain=round(best / 1000 - x, 3) if x and best / 1000 - x >= .001 else None)
+    return dict(n=len(rows), need=max(0, MIN - len(rows)), setup=S, drive=D, spots=C, ideal=round(x, 3) if x else None, gain=round(best / 1000 - x, 3) if x and best / 1000 - x >= .001 else None)

@@ -1,13 +1,15 @@
 """신호를 랩 단위로 묶는다."""
 import math
 import time
+from collections import deque
 
 from . import packets as P
 from .const import KEYS, QUALI, RACE
 
 DEG = math.degrees
 FIELDS = ("d", "t", "v", "th", "br", "st", "g", "sf", "sr", "wr", "wf", "yr", "x", "z", "tf", "tr",
-          "y", "gl", "gg", "gv", "sm", "lf", "lr", "fh", "rh")  # 높이(m), 가속도 센서(g), 직선 모드, 앞뒤 바퀴 하중(N), 앞뒤 차고(mm)
+          "y", "gl", "gg", "gv", "sm", "lf", "lr", "fh", "rh",  # 높이(m), 가속도 센서(g), 직선 모드, 앞뒤 바퀴 하중(N), 앞뒤 차고(mm)
+          "dirt")                                             # 바퀴가 하나라도 풀이나 자갈을 밟고 있는지
 
 
 class Lap:
@@ -28,6 +30,7 @@ class Lap:
         self.mixed = False            # 랩 중간에 셋업이 바뀜
         self.tyre = self.actual = self.age = None
         self.bb = {}
+        self.tc = {}                  # 트랙션 컨트롤(0 끔, 1 중간, 2 전체)마다 몇 번 왔는지
         self.wing = 0
 
     def add(self, r):
@@ -48,8 +51,8 @@ class Lap:
 class Session:
     """세션 하나(같은 UID)의 상태."""
 
-    def __init__(self, uid):
-        self.uid = uid
+    def __init__(self, uid, game):
+        self.uid, self.game = uid, "%d.%02d" % game      # 게임 버전
         self.info = {}
         self.team = None
         self.tt_equal = None
@@ -81,6 +84,12 @@ class Recorder:
         self.on_lap, self.on_setup = on_lap, on_setup
         self.s = None
         self.live = {}
+        self.t, self.gaps = 0.0, deque(maxlen=300)      # 마지막 신호의 게임 시각과, 신호 사이의 간격(초)
+
+    @property
+    def hz(self):
+        """게임이 지금 1초에 몇 번 보내는지. 게임에서 10, 20, 30, 60 가운데 고르므로 10 단위로 본다. 아직 모르면 0"""
+        return int(round(len(self.gaps) / sum(self.gaps), -1)) if len(self.gaps) >= 30 else 0
 
     def feed(self, d):
         h = P.header(d)
@@ -90,12 +99,15 @@ class Recorder:
         if self.s is None or self.s.uid != h.uid:
             if h.uid == 0:
                 return
-            self.s = Session(h.uid)
+            self.s = Session(h.uid, h.game)
         s, me = self.s, h.me
         if me >= P.CARS:
             return
         if h.id in (0, 2, 6, 13):
             if s.frame != h.oframe:
+                if 0 < h.t - self.t < .15:          # 일시정지, 되감기, 차고에서 시간을 건너뛸 때는 세지 않는다
+                    self.gaps.append(h.t - self.t)
+                self.t = h.t
                 self._flush(s)
                 s.frame = h.oframe
             if h.id == 2:
@@ -195,6 +207,7 @@ class Recorder:
             if lap.tyre is None:
                 lap.tyre, lap.actual, lap.age = st["tyre"], st["actual"], st["age"]
             lap.bb[st["bb"]] = lap.bb.get(st["bb"], 0) + 1
+            lap.tc[st["tc"]] = lap.tc.get(st["tc"], 0) + 1
         lap.wear1 = s.wear or lap.wear1
         lap.wing = max(lap.wing, s.wing)
         if T["br"] > .05:                               # 게임은 브레이크를 밟으면 직선 모드를 닫는다. 닫혔다는 신호를 놓쳐도 열린 채로 두지 않는다
@@ -205,7 +218,8 @@ class Recorder:
             return
         r = dict(d=L["ld"], t=L["cur"], v=T["v"], th=T["th"], br=T["br"], st=T["st"], g=T["g"],
                  tf=(T["surf"][2] + T["surf"][3]) / 2, tr=(T["surf"][0] + T["surf"][1]) / 2,
-                 x=mo["x"] if mo else 0.0, z=mo["z"] if mo else 0.0, sm=float(s.open))
+                 x=mo["x"] if mo else 0.0, z=mo["z"] if mo else 0.0, sm=float(s.open),
+                 dirt=any(2 < x < 9 for x in T["road"]))      # 3 바위, 4 자갈, 5 진흙, 6 모래, 7 풀, 8 물
         for k in ("y", "gl", "gg", "gv"):
             r[k] = mo[k] if mo else 0.0
         if ex:

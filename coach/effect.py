@@ -8,10 +8,11 @@ from . import analyze as A
 from .const import KEYS, STEP
 from .physics import G, Ride, climb
 
-VERSION = 7
+VERSION = 8
 SLIP = ("rs_out", "rs_in", "us_in", "us_mid")
 FIT = ("kF", "kR", "qF", "qR")                                 # 랩마다 맞추는 앞뒤 그립과 앞뒤 다운포스
 W = len(SLIP) + 1                                             # 코너마다 미끄럼 넷과 시간
+PLAIN = "v", "t", "th", "br", "sr", "sf", "x", "z"            # 센서 신호를 받지 않던 버전의 랩에도 있는 신호
 EXTRA = ("lap", "top", "brk", "low")                          # 랩타임(초), 최고 속도 손해(km/h), 제동 거리(m), 가장 낮은 앞 차고(mm)
 # 위아래로 이만큼(칸) 바꿔 계산하고 그 사이는 곡선으로 잇는다. 여기 없는 온 스로틀 디프는 계산에서 달라지는 것이 없다
 SPAN = dict(FW=10, RW=15, off=4, FS=10, RS=12, FA=4, RA=5, FRH=2, RRH=3, BB=3, FT=2, RT=2)
@@ -91,8 +92,17 @@ def rerun(L, to):
     return {k: [[round((s[q] - L.setup[q]) / STEP[q], 2) for q in KEYS], [None if x is None else round(x, 5) for x in L.to(s)]] for k, s in to.items()}
 
 
-def compute(car, g, cm, setup, fuel=None, road=None, to=None):
-    """랩 하나에서 항목마다의 효과. to: 그대로 다시 달리게 해 볼 다른 셋업들. 쓸 수 없는 랩은 None"""
+def driven(L):
+    """랩에 맞춘 그립·다운포스(k)와, 실제로 달린 속도와 조작으로 계산한 미끄럼(own)"""
+    own = [None if x is None or i % W == len(SLIP) else round(x, 3) for i, x in enumerate(L.base[:W * len(L.cm)])]
+    return dict(k=[round(getattr(L.r, k), 4) for k in FIT], own=own)
+
+
+def compute(car, g, cm, setup, fuel=None, road=None, to=None, ground=None):
+    """랩 하나에서 항목마다의 효과. to: 그대로 다시 달리게 해 볼 다른 셋업들. 쓸 수 없는 랩은 None
+
+    plain: 센서 신호를 빼고 다시 맞춘 것. 센서로 맞춘 그립은 같은 랩에서도 몇 % 달라서, 센서가 없는 랩과는 이것으로 견준다.
+    이때 노면은 모든 랩이 같은 것(ground, 바뀌지 않는 노면)을 쓴다: 내 랩으로 고쳐 가는 road는 랩마다 달라서 그 차이가 셋업 차이로 보인다"""
     L = Lap(car, g, cm, setup, fuel, road)
     if not L.ok:
         return None
@@ -107,9 +117,12 @@ def compute(car, g, cm, setup, fuel=None, road=None, to=None):
         eff[k] = [None if x is None else round(x, 5) for x in L.shift(r.S)]
         setattr(r, k, keep)
     m = g.get("fh")
-    own = [None if x is None or i % W == len(SLIP) else round(x, 3) for i, x in enumerate(L.base[:W * len(cm)])]
-    return dict(k=[round(getattr(r, k), 4) for k in FIT], g=int(r.g_ok), cor=[round(x, 2) for x in L.cor], n=len(cm), eff=eff, own=own, to=rerun(L, to or {}),
-                low=[round(L.base[-1], 1), round(A.quant([m[i] for i in L.fast], .02), 1) if m and any(m) else None])
+    b = dict(driven(L), g=int(r.g_ok), cor=[round(x, 2) for x in L.cor], n=len(cm), eff=eff, to=rerun(L, to or {}),
+             low=[round(L.base[-1], 1), round(A.quant([m[i] for i in L.fast], .02), 1) if m and any(m) else None])
+    if r.g_ok or road is not ground:
+        L = Lap(car, {k: g[k] for k in PLAIN}, cm, setup, fuel, ground)
+        b["plain"] = driven(L) if L.ok else None
+    return b
 
 
 def road(g, old=None, step=5.0):
@@ -127,12 +140,22 @@ def level(b, i, k):
     return b["own"][i] + 100 * sum((x - math.log(y)) * (b["eff"][q][i] or 0) for x, y, q in zip(k, b["k"], FIT))
 
 
+def plain(b):
+    """센서 없이 맞춘 것으로 본 랩의 계산. 그렇게는 맞추지 못한 랩이면 None"""
+    p = b.get("plain", b)
+    return p and {**b, **p}
+
+
 def gain(tracks, first):
     """계산한 미끄럼 차이가 이 사람의 랩에서는 몇 배로 나타나는지(미끄럼 넷). 셋업이 같은 랩끼리의 차이도 쓰므로 몇 랩만 달려도 배운다.
 
     tracks: 트랙마다 [(랩의 계산, 코너별로 잰 값)], first: 처음 값"""
     A_, B_ = [GAIN[0] ** -2] * len(SLIP), [x * GAIN[0] ** -2 for x in first]
     for L in tracks:
+        if not all(b["g"] for b, _ in L):                     # 센서가 없는 랩이 섞였으면 모두 센서 없이 맞춘 것으로 견준다
+            L = [(plain(b), c) for b, c in L if plain(b)]
+        if len(L) < 2:
+            continue
         k = [sum(math.log(b["k"][j]) for b, _ in L) / len(L) for j in range(len(FIT))]
         for i in range(W * L[0][0]["n"]):
             j, s = divmod(i, W)
@@ -167,8 +190,9 @@ class Effect:
     err: 차의 숫자를 잴 때 생긴 오차. 항목마다 한 칸에 [미끄럼 넷, 랩타임, 최고 속도, 제동, 차고]"""
 
     def __init__(self, bodies, agg, cm, B, err=None, gain=(1.0,) * len(SLIP), size=(1.0, REL)):
-        self.B, self.cm, self.memo, self.err, self.big, laps, bodies = B, cm, {}, err or {}, size, bodies, bodies[:6]
-        self.n, z = len(bodies), [*gain, 1.0] * len(cm) + [1.0] * len(EXTRA)
+        self.B, self.cm, self.memo, self.err, self.big, self.laps, bodies = B, cm, {}, err or {}, size, bodies, bodies[:6]
+        self.n, self.fits = len(bodies), {}
+        z = self.z = [*gain, 1.0] * len(cm) + [1.0] * len(EXTRA)
 
         def mean(L):
             out = []
@@ -192,12 +216,6 @@ class Effect:
         low = [b["low"][1] for b in bodies if b["low"][1] is not None]
         self.low = A.median(low) if low else A.median([b["low"][0] for b in bodies])
         self.sure = bool(low)                                 # 차고를 실제로 쟀는지
-        # 실제로 달린 속도와 조작으로 계산한 미끄럼(이 셋업의 평균 그립에 맞춘 값). 셋업끼리 견줄 때 운전 차이를 빼는 데 쓴다
-        self.k = [sum(math.log(b["k"][j]) for b in laps) / len(laps) for j in range(len(FIT))]
-        self.own = []
-        for i in range(self.size):
-            v = [level(b, i, self.k) for b in laps if b["own"][i] is not None]
-            self.own.append(z[i] * A.median(v) if v else None)
 
     @staticmethod
     def _top(L, v):
@@ -205,26 +223,57 @@ class Effect:
         k = max(1, (len(L) + 1) // 2)
         return sum(L[:k]) / k
 
+    def fit(self, sensor):
+        """(이 셋업의 평균 그립(로그), 그 그립에 맞춰 실제로 달린 속도와 조작으로 계산한 미끄럼). sensor: 센서로 맞춘 것, 아니면 센서 없이 맞춘 것. 없으면 None"""
+        if sensor not in self.fits:
+            L = self.laps if sensor else [b for b in map(plain, self.laps) if b]
+            k, own = [sum(math.log(b["k"][j]) for b in L) / len(L) for j in range(len(FIT))] if L else None, []
+            for i in range(self.size):
+                v = [level(b, i, k) for b in L if b["own"][i] is not None]
+                own.append(self.z[i] * A.median(v) if v else None)
+            self.fits[sensor] = (k, own) if L else None
+        return self.fits[sensor]
+
+    def alike(self, v):
+        """두 셋업의 fit. 두 쪽 랩에 모두 센서가 있으면 센서로 맞춘 것끼리, 하나라도 없으면 센서 없이 맞춘 것끼리"""
+        k = all(b["g"] for b in self.laps + v.laps)
+        return self.fit(k), v.fit(k)
+
+    def common(self, v):
+        """{대표 수치: (이 셋업의 [(자리, 잰 값)], v의 것)}. 두 셋업에서 다 잰 코너만: 서로 다른 코너의 평균은 견줄 수 없다"""
+        out = {}
+        for q, L in self.at.items():
+            z = dict(v.at.get(q, ()))
+            L = [(i, b) for i, b in L if i in z]
+            if L:
+                out[q] = L, [(i, z[i]) for i, _ in L]
+        return out
+
     def driver(self, v, x):
-        """셋업 self → v(x칸)에서 잰 미끄럼 차이 가운데 운전(속도와 조작)이 달라서 생긴 몫. 셋업 몫을 뺀 나머지 계산이다"""
+        """셋업 self → v(x칸)에서 잰 미끄럼 차이 가운데 운전(속도와 조작)이 달라서 생긴 몫. 셋업 몫을 뺀 나머지 계산이다. 견줄 수 있는 계산이 없으면 None"""
+        A_, B_ = self.alike(v)
+        if not A_ or not B_:
+            return None
         p, q, out = self.vector(x, False), v.vector([-n for n in x], False), []
-        for i, (a, b) in enumerate(zip(self.own, v.own)):
+        for i, (a, b) in enumerate(zip(A_[1], B_[1])):
             if a is None or b is None:
                 out.append(0.0)
                 continue
-            g = 50 * sum((n - m) * (r[i] + s[i]) for m, n, r, s in zip(self.k, v.k, self.grip, v.grip))      # 두 셋업의 그립을 가운데 값으로 맞춘다
+            g = 50 * sum((n - m) * (r[i] + s[i]) for m, n, r, s in zip(A_[0], B_[0], self.grip, v.grip))      # 두 셋업의 그립을 가운데 값으로 맞춘다
             out.append(b - a - g - .5 * (p[i] - q[i]))
         return out
 
     def both(self, v, x):
         """셋업 self → v(x칸)의 변화: 두 셋업의 랩에서 따로 계산한 것의 가운데. 배운 보정은 빼고 본다"""
-        p, q = self.delta(x, False), v.delta([-n for n in x], False)
-        return {k: .5 * (y - q[k]) for k, y in p.items() if k in q}
+        p, q = self.vector(x, False), v.vector([-n for n in x], False)
+        move = lambda L, y: self._top(L, y) - self._top(L, None)
+        out = {k: .5 * (move(a, p) - move(b, q)) for k, (a, b) in self.common(v).items()}
+        return {**out, **{k: .5 * (a - b) for k, a, b in zip(EXTRA, p[self.size:], q[self.size:])}}
 
     def compare(self, v, x):
         """{대표 수치: 잰 차이에서 운전 몫을 뺀 것}. self 셋업 → v 셋업"""
         D = self.driver(v, x)
-        return {q: self._top([(i, b - D[i]) for i, b in L], None) - self.now[q] for q, L in v.at.items() if q in self.now}
+        return {q: self._top([(i, y - D[i]) for i, y in b], None) - self._top(a, None) for q, (a, b) in self.common(v).items()} if D else {}
 
     @staticmethod
     def key(x):
@@ -299,7 +348,12 @@ class Effect:
             var[q] = var.get(q, 0.0) + self.B[k].predict(x)[1] ** 2
         return {q: v ** .5 for q, v in var.items()}
 
-    def corners(self, x):
-        """[(코너 번호, 시간 변화, 미끄럼 변화 넷)]"""
-        v = self.vector(x)
+    def where(self, q, x):
+        """이 변경이 수치 q를 많이 줄이는 코너부터 [(변화, 코너 번호)]. 그 수치에 들어가는(값이 큰 절반) 코너만 본다"""
+        v, L = self.vector(x), sorted(self.at.get(q, ()), key=lambda p: -p[1])
+        return sorted((v[i], self.cm[i // W]["n"]) for i, _ in L[:max(1, (len(L) + 1) // 2)])
+
+    def corners(self, x, done=()):
+        """[(코너 번호, 시간 변화, 미끄럼 변화 넷)]. done: 이 셋업에서 이미 바꾼 칸. 거기서 x칸을 더 바꿀 때의 변화를 구한다"""
+        v = [q - p for p, q in zip(self.vector(done, True, True), self.vector([a + b for a, b in zip(done, x)], True, True))] if any(done) else self.vector(x)
         return [dict(n=c["n"], t=v[W * j + W - 1], **dict(zip(SLIP, v[W * j:W * j + len(SLIP)]))) for j, c in enumerate(self.cm)]

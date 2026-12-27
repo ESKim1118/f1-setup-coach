@@ -4,6 +4,9 @@ import math
 
 CLASSES = ("slow", "mid", "fast")
 CLASS_NAME = {"slow": "저속", "mid": "중속", "fast": "고속"}
+# 이보다 크면 휠스핀으로 세는 뒷바퀴 슬립비. 미는 힘은 0.10~0.14에서 가장 크고 0.18을 넘으면 뚜렷이 준다(measure/README.md).
+# 트랙션 컨트롤도 0.15~0.2를 일부러 유지하고 가끔 조금 넘긴다. 켜고 달린 랩(HELD)에서는 그것까지 놓친 것만 센다
+SPIN, HELD = .2, .25
 
 
 def klass(v):
@@ -246,13 +249,14 @@ def slip(af, ar, p):
                 us_mid=median([af[q] - ar[q] for q in M]) if len(M) > 2 else None, rs_out=quant([ar[q] for q in X], .93) if len(X) > 3 else None)
 
 
-def corners(s, cmap):
-    """코너마다 진입/중간/탈출 수치. s는 원래 간격 그대로의 신호."""
+def corners(s, cmap, spin=SPIN):
+    """코너마다 진입/중간/탈출 수치. s는 원래 간격 그대로의 신호. spin: 휠스핀으로 세는 슬립비"""
     d, t, v, th, br, st = (s[k] for k in ("d", "t", "v", "th", "br", "st"))
     af, ar = [abs(x) for x in s["sf"]], [abs(x) for x in s["sr"]]
     has = any(x > 0.3 for x in ar)
     sg = steer_sign(s)
     ys = yaw_sign(s, cmap)
+    gears = s.get("g") if any(s.get("g") or ()) else None
     out = []
     for c, p in zip(cmap, parts(s, cmap)):
         if not p:
@@ -271,11 +275,15 @@ def corners(s, cmap):
                             and ar[q] > 4.5 and ar[q] > af[q] + 1 and s["yr"][q] * c["dir"] * ys > 0)
             r["cs_in"] = round(sum(dt[q - i0] for q in E if cs(q)), 3)
             r["cs_out"] = round(sum(dt[q - i0] for q in S if cs(q)), 3)
-            r["spin"] = round(sum(dt[q - i0] for q in S if s["wr"][q] > 0.15), 3)
+            r["spin"] = round(sum(dt[q - i0] for q in S if s["wr"][q] > spin), 3)
+            for k, x in (("sp15", .15), ("sp25", .25)):      # 기준을 다시 정할 때 쓰려고 남긴다. 아직 쓰지 않는다
+                r[k] = round(sum(dt[q - i0] for q in S if s["wr"][q] > x), 3)
             r["lockF"] = round(sum(dt[q - i0] for q in range(i0, ap + 1) if br[q] > .2 and s["wf"][q] < -0.25), 3)
             r["lockR"] = round(sum(dt[q - i0] for q in range(i0, ap + 1) if br[q] > .2 and s["wr"][q] < -0.25), 3)
         full = next((q for q in range(ap, i1 + 1) if th[q] > .9), i1)
         r["thr"] = round(d[full] - d[ap])
+        if gears:                                       # 가속을 시작할 때의 기어
+            r["gear"] = next((gears[q] for q in S if th[q] >= .5), None)
         lifts, peak = 0, 0.0
         for q in range(ap, i1):
             if br[q] > .05:

@@ -24,7 +24,7 @@ PRIOR = {
     "mid_us_fast": dict(FW=(-.07, .03, "G"), RW=(.05, .03, "G"), FA=(.05, .04, "G"), RA=(-.04, .03, "G"), FRH=(.08, .06, "G"),
                         RRH=(-.07, .06, "G"), FT=(.03, .05, "G"), RS=(-.008, .01, "G")),
     "spin": dict(on=(.01, .012, "G"), RA=(.008, .008, "M"), RS=(.002, .003, "M"), RT=(.012, .012, "M"), RRH=(.01, .012, "M"),
-                 RW=(-.003, .005, "M")),
+                 RW=(-.003, .005, "M"), FA=(-.005, .007, "M")),
     "lockF": dict(BB=(.03, .02, "G"), FT=(.005, .012, "G")),
     "lockR": dict(BB=(-.03, .02, "G"), off=(-.004, .006, "G")),
     "tf": dict(FT=(.8, .5, "G"), FW=(.08, .08, "G"), FA=(.2, .2, "G")),
@@ -42,10 +42,11 @@ PRIOR = {
 LOOSE = dict(out_slow=.05, out_mid=.04, out_fast=.05, in_rear=.04, in_us=.03, mid_us_slow=.02, mid_us_mid=.02, mid_us_fast=.02, spin=.004, brk=.05, top=.03,
              lockF=.006, lockR=.006, tf=.12, tr=.12, wearF=.003, wearR=.003, lap=.02)
 LAP_SD = dict(FW=.012, RW=.014, on=.02, off=.016, FS=.006, RS=.006, FA=.018, RA=.018, FRH=.04, RRH=.04, BB=.03, FT=.02, RT=.025)
-# 한 번의 비교에서 생기는 측정 오차
-NOISE = dict(out_slow=.7, out_mid=.6, out_fast=.7, in_rear=.7, in_us=.4, mid_us_slow=.4, mid_us_mid=.35, mid_us_fast=.35, spin=.08, brk=1.6, top=1.8,
+# 한 번의 비교에서 생기는 측정 오차. 휠스핀은 운전에 따라 랩마다 크게 달라서(한 랩에 0.25초쯤), 같은 셋업을 세 랩씩 견줘도 0.2초쯤 다르다
+NOISE = dict(out_slow=.7, out_mid=.6, out_fast=.7, in_rear=.7, in_us=.4, mid_us_slow=.4, mid_us_mid=.35, mid_us_fast=.35, spin=.2, brk=1.6, top=1.8,
              lockF=.08, lockR=.08, tf=2.0, tr=2.0, wearF=.08, wearR=.08, lap=.22)
 METRICS = tuple(PRIOR)
+LAPS = ("lap", "lapr")                                  # 랩타임에서 배우는 것
 # 계산(effect)이 놓친 몫을 바꿔 본 결과에서 배운다: 앞뒤 그립(로그)과 랩타임(초). 한 칸에 이 정도까지 어긋날 수 있다고 본다.
 # 셋업을 크게 바꾼 시험 주행에서 계산이 놓친 그립은 모두 합쳐도 0.6%였고, 어느 한 항목 때문이라고 할 만한 것은 없었다
 GRIP_SD = dict(FW=.0003, RW=.0002, on=.0005, off=.0004, FS=.0002, RS=.0002, FA=.0004, RA=.0004, FRH=.0008, RRH=.0006, BB=.0006, FT=.0008, RT=.0008)
@@ -118,11 +119,11 @@ class Model:
             base["lap"].update(x, y, NOISE["lap"] * 1.6)
         base["lap"].n = 0
         self.base = base
-        self.obs = []
+        self.obs = []                               # (차, 바꾼 칸 수, 변화, 오차 배율, 랩타임의 오차 배율)
         self.cache = {}
 
     def add(self, car, x, dy, scale=1.0):
-        self.obs.append((car, x, dy, scale))
+        self.obs.append((car, x, dy, scale, scale))
         self.cache.clear()
 
     def reset(self, obs):
@@ -135,14 +136,14 @@ class Model:
         out = {}
         for m, b0 in self.base.items():
             b = b0.copy()
-            for c, x, dy, sc in self.obs:
+            for c, x, dy, *sc in self.obs:
                 if c != car and not is_eq(c) and not is_eq(car) and dy.get(m) is not None:
-                    b.update(x, dy[m], NOISE[m] * 1.4 * sc)
+                    b.update(x, dy[m], NOISE[m] * 1.4 * sc[m in LAPS])
             b = b.copy(widen=.6)
             b.n = 0
-            for c, x, dy, sc in self.obs:
+            for c, x, dy, *sc in self.obs:
                 if c == car and dy.get(m) is not None:
-                    b.update(x, dy[m], NOISE[m] * sc)
+                    b.update(x, dy[m], NOISE[m] * sc[m in LAPS])
             out[m] = b
         self.cache[car] = out
         return out

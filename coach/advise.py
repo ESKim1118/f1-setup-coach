@@ -3,7 +3,7 @@ import math
 
 from .const import GROUP, KEYS, LIMIT, NAME, RACE_KEYS, STEP, fmt
 from .effect import WHERE
-from .model import CLEAN, IDX, N, NOISE, PRIOR
+from .model import CLEAN, IDX, N, NOISE, PRIOR, delta
 
 # (괜찮음, 나쁨). 중속 탈출은 게임에서 잰 값(4.5~5.3도 안정, 8.5도 불안) 기준, 나머지는 그에 맞춘 시작 값이고 기록이 쌓이면 맞춰진다
 LEVEL = dict(out_slow=(6.5, 10), out_mid=(5.5, 8.5), out_fast=(4.5, 7), in_rear=(6, 9), in_us=(1.5, 4), mid_us_slow=(1.5, 4), mid_us_mid=(1.5, 4),
@@ -47,13 +47,22 @@ TURN = {"FW", "RW", "off", "RS", "FA", "RA", "FRH", "RRH"}
 FAR = dict(MOVES, FW=(-10, -5, -2, 2, 5, 10), RW=(-15, -10, -6, -3, 3, 6, 10, 15), BB=(-3, -2, -1, 1, 2, 3))
 SCALE = dict({q: .3 for q in WHERE}, top=1.0, brk=1.0)       # 점수 1에 해당하는 변화(°, km/h, m)
 CALM = dict({q: .3 if q in STABLE else .1 for q in WHERE}, top=0.0, brk=0.0)      # 문제가 없어도 이만큼은 챙긴다. 안정성을 앞이 도는 것보다 먼저
-LEAST, SURE = .3, .7                                        # 이만큼(점수 1 = 랩타임 0.12초)은 좋아지고, 나아질 확률이 이보다 높아야 권한다
+# 계산한 변화가 이보다 작으면 좋아진다고도 나빠진다고도 말하지 않는다. 시험 주행에서 미끄럼은 0.06°, 휠스핀은 0.05초보다 작으면 방향이 반도 안 맞았다
+SMALL = dict({q: .06 for q in WHERE}, spin=.05, lap=.01, top=.1, brk=.1)
+# 이만큼(점수 1 = 랩타임 0.12초)은 좋아지고, 나아질 확률이 이보다 높아야 권한다.
+# .3과 .7에서는 작은 변경이 여럿 남아 있어도 일찍 멈췄다. 가상 주행 70번에서 끝까지 따라간 셋업이 이 값에서 더 좋았고, 시험 주행 243쌍에서 맞은 비율은 92%에서 90%로 거의 같았다
+LEAST, SURE = .2, .65
+WORSE, CLEAR = .3, .7                                       # 바꾼 뒤의 판정: 이만큼 나빠지고 이만큼 확실해야 나빠졌다고, 이만큼 확실해야 좋아졌다고 한다
 COST = dict(FRH=.09, RRH=.09, BB=.03, FS=.03, on=.03)      # 차고는 바닥이 닿을 수 있어 마지막에
 # 저울(-1 안정 ~ +1 속도)과 랩타임. 계산상 느려지는 변경은 권하지 않는다. 하나만 예외다:
 # 뒤가 불안한 문제를 줄이는 변경은 한 번의 추천에서 이만큼(초)까지 내준다. 잰 값이 "나쁨"에 이르렀거나 직접 고른 문제면 다, 덜 심하면 그만큼 적게.
 # 가운데 MID, 안정 끝 GIVE, 속도 쪽으로 NONE만큼 가면 0. EPS: 화면에 안 보이는(0.01초 안 되는) 크기라 느려진 것으로 보지 않는다
 # NEAR: 내줄 수 있는 양에 더해도 화면(0.01초 자리)에는 같은 값으로 보이는 크기. 여러 항목을 한꺼번에 다시 계산하면 이만큼은 달라질 수 있다
 GIVE, MID, NONE, EPS, NEAR = .1, .03, .5, .005, .004
+# 두 셋업의 랩타임 견주기. SIT(초)보다 오래 쉬면 다른 자리에서 달린 것으로 본다. LATE(초)보다 오래 지나면 같은 셋업도 DAYS(초)쯤 다르게 나온다
+# 레이스는 앞차와 타이어 아끼기 때문에 랩을 더 달려도 RACE(초)쯤 다르게 나온다(스틴트 40개의 앞뒤 반쪽)
+# 타이어가 닳는 빠르기는 그날그날 달라서, 견주는 랩들의 타이어 나이가 한 랩 다를 때마다 WORN(초)씩 덜 확실하다
+SIT, LATE, DAYS, RACE, WORN = 5400, 3 * 86400, .75, .45, .06
 
 
 def allow(bias):
@@ -405,7 +414,7 @@ class Advisor:
         return out
 
     def reason(self, m, p, w, felt, E):
-        """계산으로 고른 항목의 이유: 점수에 가장 크게 기여한 것부터"""
+        """계산으로 고른 항목의 이유: 점수에 가장 크게 기여한 것부터. felt: 고른 문제 가운데 이번 추천을 모두 합치면 알아볼 만큼 줄어드는 것"""
         k, n, g, d, s, c = p
         L = [(-w[q] * self.need(q, m[q] + d[q] / 2) * d[q] / SCALE[q], q) for q in SCALE if q in d and w.get(q)]
         L.append((-w["lap"] * d["lap"] / .12, "lap"))
@@ -414,16 +423,17 @@ class Advisor:
                 b = {**m, q: m[q] + d[q]}
                 L.append((w[q] * (severity(q, m[q], self.lev, m) - severity(q, b[q], self.lev, b)), q))
         own = lambda v, q: q in felt and v > 0 and (q not in SCALE or d[q] < -max(.1 * SCALE[q], .5 * s[q]))
-        L.sort(key=lambda x: (own(*x), x[0]), reverse=True)
+        L = sorted((x for x in L if abs(d[x[1]]) >= SMALL.get(x[1], .005) or own(*x)), key=lambda x: (own(*x), x[0]), reverse=True)
         x = [0.0] * N
         x[IDX[k]] = n
         floor = GROUP[k] in ("height", "susp") and E.low < 2 and E.delta(x)["low"] > .3
         gain, loss = [x for x in L if x[0] > .02], sorted(x for x in L if x[0] < -.02)
         top = gain[0][1] if gain else None
-        eff = [dict(name=LABEL.get(q, "랩타임"), d=round(d[q], 2), unit=UNIT[q], good=True) for _, q in gain[:2] if abs(d[q]) >= .005]
-        eff += [dict(name=LABEL.get(q, "랩타임"), d=round(d[q], 2), unit=UNIT[q], good=False) for _, q in loss[:1] if abs(d[q]) >= .005]
-        why = ("바닥이 노면에 끌려 잃는 속도를 줄입니다." if floor else "코너를 조금 더 빠르게 돌 수 있습니다.") if top == "lap" else CURE[top] if top else "작은 문제들을 고르게 줄입니다."
-        short = "랩타임 줄이기" if top == "lap" else SHORT[top] if top else "작은 문제 고르게 줄이기"
+        dec = lambda q: round(d[q], 3 if q == "lap" else 2)      # 랩타임은 항목 옆에 적는 값과 같은 자리까지 줘야 화면에서 같은 수가 된다
+        eff = [dict(name=LABEL.get(q, "랩타임"), d=dec(q), unit=UNIT[q], good=True) for _, q in gain[:2]]
+        eff += [dict(name=LABEL.get(q, "랩타임"), d=dec(q), unit=UNIT[q], good=False) for _, q in loss[:1]]
+        why = ("바닥이 노면에 끌려 잃는 속도를 줄입니다." if floor else "코너를 조금 더 빠르게 돌 수 있습니다.") if top == "lap" else CURE[top] if top else "조금 나아질 수 있지만, 효과가 작아 달려 봐야 압니다."
+        short = "랩타임 줄이기" if top == "lap" else SHORT[top] if top else "효과 작음"
         return dict(why=why, short=short, src=f"게임에서 잰 값으로 내 {E.n}랩을 계산", metric=top, eff=eff)
 
     def explain(self, car, purpose, setup, m, p, bias=0.0, slack=0.0, gap=0.0, anchor=None, real=None, felt=(), E=None):
@@ -495,8 +505,36 @@ class Advisor:
         return out
 
 
+def lapdiff(a, b):
+    """셋업 a → b의 (랩타임 차이, 그 오차). 초. 견줄 랩이 없거나 타이어나 용도가 다르면 (None, None)
+
+    같은 셋업이라도 그날 달릴수록 빨라지고 날마다 다르다. 그래서 a에서 b로(b에서 a로) 바꾼 곳마다 바로 앞 세 랩과 바로 뒤 세 랩을 견주고, 그 평균을 낸다.
+    한자리에서 바꾼 적이 없으면 가장 가까운 두 날을 견준다. 레이스는 스틴트가 길어서 기름과 타이어 몫을 뺀 전체의 가운데 값끼리 견준다.
+    트랙션 컨트롤을 켜거나 끈 두 셋업도 견주지 않는다."""
+    if not a.get("laps") or not b.get("laps") or a["tyre"] != b["tyre"] or a["purpose"] != b["purpose"] or a.get("tc", 0) != b.get("tc", 0):
+        return None, None
+    runs, D, used = [], [], (set(), set())
+    for r in sorted([(*r, 0) for r in a["laps"]] + [(*r, 1) for r in b["laps"]]):
+        if not runs or runs[-1][-1][-1] != r[-1] or r[0] - runs[-1][-1][0] > SIT:
+            runs.append([])
+        runs[-1].append(r)
+    turns = [(q[0][0] - p[-1][0], p[-3:], q[:3]) for p, q in zip(runs, runs[1:]) if p[0][-1] != q[0][-1]]
+    away = min(t[0] for t in turns)
+    for t, *two in turns:
+        if t <= max(SIT, away):
+            for r in two:                              # 실수한 랩은 뺀다: 그 세 랩에서 가장 빠른 것보다 0.5% 넘게 느린 것
+                r = [x for x in r if x[1] <= 1.005 * min(y[1] for y in r)]
+                used[r[0][-1]].update(r)
+                D.append([(2 if r[0][-1] else -2) * sum(x[i] for x in r) / len(r) for i in (1, 2)])
+    (d, age), n = (sum(x) / len(D) for x in zip(*D)), [len(u) for u in used]
+    if a["purpose"] == "race":
+        d, age, n = b["pace"] - a["pace"], 0, (a["n"], b["n"])
+    e = NOISE["lap"] * ((1 / n[0] + 1 / n[1]) / (2 / 3)) ** .5 * (1.6 if min(n) < 2 else 1)      # 한 랩끼리의 비교는 운전 차이가 훨씬 크게 섞인다
+    return d, (e * e + (WORN * age) ** 2 + (DAYS if away > LATE else 0) ** 2 + (RACE if a["purpose"] == "race" else 0) ** 2) ** .5
+
+
 def verdict(a, b, adv, purpose, bias=0.0, clean=None):
-    """앞 셋업(a) → 지금 셋업(b)의 실제 결과. a,b: dict(m, pace, n, setup), clean: 운전 차이를 뺀 미끄럼 변화"""
+    """앞 셋업(a) → 지금 셋업(b)의 실제 결과. a,b: dict(m, pace, laps, n, setup), clean: 운전 차이를 뺀 미끄럼 변화"""
     w, clean = weights(purpose, bias), clean or {}
     b = dict(b, m={**b["m"], **{k: a["m"][k] + d if k.startswith("mid") else max(0.0, a["m"][k] + d) for k, d in clean.items() if k in a["m"] and k in b["m"]}})
     for k in CHOSEN:
@@ -514,15 +552,20 @@ def verdict(a, b, adv, purpose, bias=0.0, clean=None):
             d = b["m"][k] - a["m"][k]
             if abs(d) > NOISE["top" if k == "vmax" else k] * sc * .8:
                 rows.append(dict(name=nm, a=round(a["m"][k], 1), b=round(b["m"][k], 1), unit=u, good=d * sign > 0))
-    dl = (b["pace"] - a["pace"]) if a.get("pace") and b.get("pace") else None
-    car = adv.score(a["m"], w) - adv.score(b["m"], w)              # 랩타임을 뺀, 차의 움직임만의 결과
-    j = car - (w["lap"] * dl / .25 if dl is not None else 0)
-    lapn = NOISE["lap"] * sc
-    if dl is not None and abs(dl) > lapn * .8:
+    dl, e = lapdiff(a, b)
+    both = {k: y for k, y in w.items() if k in a["m"] and k in b["m"]}      # 한쪽에서만 잰 것(1.2까지의 랩에는 휠스핀이 없다)은 견주지 않는다
+    # 휠스핀, 잠김, 타이어는 셋업이 그대로여도 랩마다 크게 달라진다. 잰 그대로 쓰지 않고 이 결과까지 배운 값으로 본다(judge와 같다)
+    x = delta(a["setup"], b["setup"])
+    mb = {**b["m"], **{k: max(0.0, a["m"][k] + adv.model.car(a["car"])[k].predict(x)[0]) for k in both if k not in WHERE and k != "lap"}}
+    car = adv.score(a["m"], both) - adv.score(mb, both)            # 랩타임을 뺀, 차의 움직임만의 결과
+    seen = dl is not None and abs(dl) > e * .8                     # 운전만으로도 생길 만한 차이는 세지 않는다
+    j = car - (w["lap"] * dl / .25 if seen else 0)
+    if seen:
         rows.insert(0, dict(name="랩타임", a=None, b=None, d=round(dl, 3), unit="초", good=dl < 0))
-    state = "good" if j > .25 else "bad" if j < -.25 else "same"
+    # 움직임이 나아 보여도 느려졌으면 좋아졌다고 하지 않고, 움직임이 나빠 보여도 빨라졌으면 나빠졌다고 하지 않는다
+    state = "good" if j > .25 and (dl is None or dl < 0) else "bad" if j < -.25 and (dl is None or dl > 0) else "same"
     ch = [dict(k=k, name=NAME[k], frm=fmt(k, a["setup"][k]), to=fmt(k, b["setup"][k])) for k in KEYS if a["setup"][k] != b["setup"][k]]
-    return dict(state=state, rows=rows, changes=ch, dlap=round(dl, 3) if dl is not None else None, j=round(j, 2), car=round(car, 2))
+    return dict(state=state, rows=rows, changes=ch, dlap=round(dl, 3) if dl is not None else None, err=e, j=round(j, 2), car=round(car, 2))
 
 
 def judge(v, a, b, adv, purpose, bias, E, x, F=None, clean=None):
@@ -534,15 +577,19 @@ def judge(v, a, b, adv, purpose, bias, E, x, F=None, clean=None):
     for q in WHERE:
         if q in d and q in a["m"] and q in b["m"]:
             d[q], s[q] = fuse(d[q], s[q], *((clean[q], CLEAN[q] * sc) if q in clean else (b["m"][q] - a["m"][q], NOISE[q] * sc)))
-    if v["dlap"] is not None and a["tyre"] == b["tyre"]:
-        d["lap"], s["lap"] = fuse(d["lap"], s["lap"], v["dlap"], NOISE["lap"] * sc)
+    if v["dlap"] is not None:
+        d["lap"], s["lap"] = fuse(d["lap"], s["lap"], v["dlap"], v["err"])
     d = {q: y for q, y in d.items() if q in w and q not in CHOSEN}
     m = {q: y for q, y in a["m"].items() if q not in CHOSEN}
     g, e = adv.worth({**dict.fromkeys(d, 0.0), **m}, {**m, **{q: m.get(q, 0.0) + y for q, y in d.items()}}, d, s, w)
-    rest = {k: y for k, y in w.items() if k not in WHERE and k not in CHOSEN and k != "lap"}      # 계산하지 않는 것(휠스핀, 잠김, 타이어)은 잰 그대로
-    g += adv.score(a["m"], rest) - adv.score(b["m"], rest)
+    # 계산하지 않는 것(휠스핀, 잠김, 타이어)은 이 결과까지 배운 값으로 본다. 잰 그대로 쓰면 랩마다 달라지는 휠스핀이 판정을 뒤집는다
+    rest = {k: adv.model.car(a["car"])[k].predict(x) for k in w if k not in WHERE and k not in CHOSEN and k != "lap" and k in a["m"] and k in b["m"]}
+    m = {**a["m"], **{k: a["m"][k] + mu for k, (mu, _) in rest.items()}}
+    bad = lambda k, M, more=0.0: w[k] * severity(k, M[k] + more, adv.lev, M)
+    g += sum(bad(k, a["m"]) - bad(k, m) for k in rest)
+    e = (e * e + sum(((bad(k, m, sd) - bad(k, m, -sd)) / 2) ** 2 for k, (_, sd) in rest.items())) ** .5
     p, up = chance(g, e), v["dlap"]
-    state = "good" if g > .1 and p >= SURE and (up is None or up < 0) else "bad" if g < -LEAST and p <= 1 - SURE and (up is None or up > 0) else "same"
+    state = "good" if g > .1 and p >= CLEAR and (up is None or up < 0) else "bad" if g < -WORSE and p <= 1 - CLEAR and (up is None or up > 0) else "same"
     return dict(v, state=state, luck=v["state"] == "bad" and state != "bad", p=round(p, 2), lap=round(d["lap"], 3))
 
 

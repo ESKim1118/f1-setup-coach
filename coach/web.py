@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .rx import ports_for
-from .version import VERSION
+from .version import REPO, VERSION
 
 
 def serve(engine, rx, web_dir, port, on_quit, updater=None):
@@ -57,7 +57,7 @@ def serve(engine, rx, web_dir, port, on_quit, updater=None):
                     o["dir"] = engine.dir
                     o["build"] = build
                     u_ = updater and updater[0]
-                    o["app"] = dict(version=VERSION, can=bool(u_ and u_.feed), auto=bool(u_ and u_.auto), ready=u_.ready if u_ else None, latest=u_.latest if u_ else None,
+                    o["app"] = dict(version=VERSION, repo=REPO, can=bool(u_ and u_.feed), auto=bool(u_ and u_.auto), ready=u_.ready if u_ else None, latest=u_.latest if u_ else None,
                                     newer=bool(u_ and u_.newer()), checked=u_.checked if u_ else None, error=u_.error if u_ else "", busy=u_.busy if u_ else "")
                     return self._send(200, o)
                 if u.path == "/api/ping":
@@ -74,6 +74,8 @@ def serve(engine, rx, web_dir, port, on_quit, updater=None):
                     return self._send(200, {"text": engine.share()})
                 if u.path == "/api/starts" and num("track") is not None:
                     return self._send(200, engine.start_setups(num("track"), q.get("car", "EQ"), pur or "quali"))
+                if u.path == "/api/map" and num("track") is not None:
+                    return self._send(200, engine.shape(num("track")))
                 if u.path == "/api/trace" and num("id") is not None:
                     return self._send(200, engine.store.trace(num("id")) or {})
                 name = "index.html" if u.path == "/" else u.path.lstrip("/")

@@ -14,11 +14,11 @@ _MO = struct.Struct("<6f6h3h3f")
 
 
 class Header:
-    __slots__ = ("fmt", "id", "uid", "t", "frame", "oframe", "me")
+    __slots__ = ("fmt", "game", "id", "uid", "t", "frame", "oframe", "me")
 
     def __init__(self, d):
         v = HDR.unpack_from(d)
-        self.fmt, self.id, self.uid, self.t, self.frame, self.oframe, self.me = v[0], v[5], v[6], v[7], v[8], v[9], v[10]
+        self.fmt, self.game, self.id, self.uid, self.t, self.frame, self.oframe, self.me = v[0], v[2:4], v[5], v[6], v[7], v[8], v[9], v[10]
 
 
 def header(d):
@@ -35,6 +35,7 @@ def session(d):
         weather=b[0], ttemp=struct.unpack_from("<b", b, 1)[0], atemp=struct.unpack_from("<b", b, 2)[0],
         laps=b[3], length=struct.unpack_from("<H", b, 4)[0], stype=b[6], track=struct.unpack_from("<b", b, 7)[0],
         formula=b[8], paused=b[14], spectating=b[15], sc=b[19 + 105], net=b[19 + 106],
+        gearbox=b[a + 2],                          # 1 수동, 2 수동 + 추천 기어, 3 자동
         mode=b[m], equal=b[eq], parc=b[eq + 15],
     )
     s = eq + 25 + 12                           # 주말 구성 배열 뒤
