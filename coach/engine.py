@@ -9,10 +9,13 @@ import traceback
 
 from . import analyze as A
 from . import cause
+from . import drill
 from . import effect
 from . import laps as L
 from . import physics
+from . import road
 from . import style
+from . import views
 from .advise import (CHOSEN, CLEAR, EPS, FEEL, FEEL_GROUPS, GIVE, LABEL, LATE, LEAST, LEVEL, LITTLE, MID, MOVES, NEAR, OLD_FEEL, SCALE, SHORT, SMALL, SPIN, STABLE,
                      UNIT, WEIGHT, WING, Advisor, allow, apply_feel, chance, drain, felt_metrics, judge, lapdiff, signed, slackness, told, toll, verdict)
 from .const import KEYS, LIMIT, NAME, PARAMS, RACE_KEYS, SESSIONS, STEP, TC, TRACKS, TYRES, car_key, car_name, fmt, is_eq
@@ -139,6 +142,7 @@ class Engine:
                 else:
                     self.todo.append(r["id"])
         self.cache, self.causes, self.shapes, self.tc0 = {}, {}, {}, 0
+        self.marks, self.drills = {}, {}                # 코칭: 랩마다 5m 기록에서 뽑아 둔 것(60랩까지), (트랙, 차, 용도)마다 계산해 둔 결과
         self.model, self.sizes = Model(), {}
         self.ver = 1
         self.live_key = None
@@ -553,6 +557,7 @@ class Engine:
                 by.setdefault((r["track"], r["car"], r["purpose"], r["skey"]), []).append(r)
         self.groups = {k: self.group(k, v) for k, v in by.items()}
         self.by_id, self.causes, self.effects, self.gains = {r["id"]: r for r in self.rows}, {}, {}, {}
+        self.drills = {}                                # 코칭은 다시 계산한다(랩마다 뽑아 둔 self.marks는 그대로 쓴다)
         chains = {}
         for g in self.groups.values():                  # 처음 달린 순서. 시각으로 세우면 PC 시계가 뒤로 갔을 때 came과 어긋난다
             chains.setdefault(g["key"][:3], []).append(g)
@@ -560,6 +565,7 @@ class Engine:
         self.came, self.names, self.final = {}, None, {}      # 셋업마다 처음 달리기 전에 깨끗한 랩을 달린 마지막 셋업, 셋업 번호, 지금 그 셋업(모두 같은 트랙·차·용도에서)
         self.past_, self.ends = {}, {}                  # 용도와 상관없이 그렇게 본 것
         self.homes = {}
+        self.routes = {}                                # 앞으로의 길(road)을 구해 둔 것. 랩이 늘거나 계산이 달라지면 버린다
         self.gap_, self.tip, self.since = {}, {}, {}    # 셋업마다 (그 앞의 무효 랩만 달린 셋업들보다 앞 랩, 처음 달린 랩)의 시각, 마지막 랩의 시각, 무효 랩만 달린 셋업들보다 앞 랩의 시각
         self.void, self.voids, good = {}, {}, set()     # 그 뒤로 달린 무효 랩마다 (셋업, 시각). 셋업마다, 지금. 앞 셋업에서 받은 추천을 따라 가는 길에 달린 것이라 앞 셋업으로 치지 않는다
         for r in self.rows:
@@ -994,7 +1000,8 @@ class Engine:
         new, t = key not in self.came, key[:2]
         a, x = (self.final.get(key[:3]), self.ends.get(t)) if new else (self.came[key], self.past_[key])
         lo, hi = (self.since.get(t, 0), float("inf")) if new else self.gap_[key]
-        L_ = [x] + [(*t, q, p["skey"]) for q in PURPOSE for p in self.plans.get((*t, q), []) if lo < p["ts"] <= hi]
+        twin = lambda k: next((o for o in [(*t, "race" if k[2] == "quali" else "quali", k[3])] if not self.before(k, key) and (self.groups.get(o) or {}).get("n")), k)      # 다른 용도로만 달린 셋업을 불러와 본 추천은 그 주행으로 계산한 것이다: 그 달린 셋업이 앞 셋업이다
+        L_ = [x] + [twin((*t, q, p["skey"])) for q in PURPOSE for p in self.plans.get((*t, q), []) if lo < p["ts"] <= hi]
         L_ = [(len(ks), i, k, ks) for i, k in enumerate(dict.fromkeys(L_)) if k != a and self.before(k, key) for ks in [self.own(k, setup, key)]]
         n, _, k, ks = min(L_, default=(99, 0, None, ()))
         far = lambda q: sum(self.groups[q]["setup"][i] != setup[i] for i in KEYS) if k[2] == key[2] and self.groups[k]["n"] else 0
@@ -1198,7 +1205,7 @@ class Engine:
             return max(near, key=lambda x: x["last"]), True, ["레이스 때 바꿀 수 있는 항목만 다른 셋업의 주행으로 계산했습니다."]
         return g, False, []
 
-    def advice(self, track, car, purpose, setup, bias=None, count=None, went=False, low=None):
+    def advice(self, track, car, purpose, setup, bias=None, count=None, went=False, low=None, ghost=False):
         """추천의 핵심. 화면용 사전을 돌려준다. went: 느낌을 골랐어도 더 나빠진 셋업이면 먼저 되돌린다(차고에서 이미 되돌려 놓았을 때). low: 차고에서 직접 낮춰 놓은 뒤 윙(아직 안 달림)"""
         adv = self.adv(car)
         lev, usual = adv.lev, bias is None
@@ -1217,7 +1224,7 @@ class Engine:
         if not g or not g["n"]:
             ch = [x for x in self.chains.get(key[:3], []) if x["n"]]
             out["before"] = self.brief(ch[-1]) if ch else None
-            if not self.feel_of(key) - {"good"}:
+            if not ghost and not self.feel_of(key) - {"good"}:      # ghost: 고른 느낌이 없어도 계산한다(앞으로의 길을 미리 볼 때, road.py)
                 return out
             # 아직 안 달린 셋업이라도 느낌을 고르면: 마지막 셋업의 측정값에 셋업 차이만큼의 예상 변화를 더해서 계산한다
             blind = out["est"] = est = True
@@ -1614,6 +1621,25 @@ class Engine:
     def back_rows(setup, race):
         return [dict(k=k, name=NAME[k], frm=fmt(k, setup[k]), to=fmt(k, v)) for k, v in race.items()]
 
+    def card(self, track, car, p, setup, a, g, E):
+        """레이스 셋업과 퀄리 셋업을 한자리에 보여 줄 때 쓰는 것. 화면에만 쓴다: 추천(a)에는 아무것도 적지 않으므로 기억하는 추천과 보내는 자료는 그대로다.
+
+        now 지금 차의 값, quali 추천한 셋업(권할 것이 없으면 지금 셋업), race 그 레이스 셋업(파크페르메가 아니면 None), qonly 퀄리 때만 바꾸라고 한 항목,
+        basis 어떤 주행으로 계산했는지, trim 퀄리 뒤에도 바꿀 수 있는 항목마다 레이스 셋업에서 한 랩이 가장 빨라지는 변경(추천이 아니다), best 그 가운데 가장 빨라지는 것.
+        계산하는 중이거나 보여 줄 셋업이 없으면 None"""
+        if a["state"] == "calc" or not a.get("target") and a["state"] not in ("ok", "good"):
+            return None
+        parc, quali = self.prefs["method"] == "parc", tidy(a.get("target") or setup)
+        race = tidy(a.get("raceTarget") or dict(quali, **self.race_values(track, car, quali))) if parc else None
+        out = dict(parc=parc, now=tidy(setup), race=race, quali=quali, qonly=[r["k"] for r in (a["plan"]["rows"] if a["state"] == "plan" else a["picks"]) if r.get("part") == "quali"],
+                   basis=dict(views.basis([self.by_id[i] for i in g.get("ids", ())]), by=g["key"][2]), trim=[], best=None)
+        if parc and E:                                  # 추천이 넘지 않으려는 범위 안에서만 본다
+            env = self.envelope(track, race, car)
+            lo, hi = ({k: f(LIMIT[k][i], env[k][i]) for k in RACE_KEYS} for i, f in enumerate((max, min)))
+            out["trim"] = [dict(x, name=NAME[x["k"]]) for x in views.trim(E, delta(g["setup"], race), race, lo, hi, RACE_KEYS, MOVES, STEP)]
+            out["best"] = min(({q: x[q] for q in ("name", "n", "lap", "sd")} for x in out["trim"]), key=lambda x: x["lap"], default=None)
+        return out
+
     def put(self, f, *a):
         """기록에 적는다. 디스크가 가득 찼거나 기록이 잠겨 있어도 화면은 그대로 보여 준다"""
         try:
@@ -1775,6 +1801,23 @@ class Engine:
             x["v"] = None if x["k"] in CHOSEN or x["k"] not in g["m"] else round(g["m"][x["k"]], 2)
         return out
 
+    def safe(self, f, *a):
+        """화면에만 쓰는 계산(코칭 줄거리, 효과 그림, 셋업 카드)을 부른다. 실패해도 추천 화면은 멈추지 않는다: 그것만 None으로 두고, 같은 오류는 한 번만 적는다(화면이 매초 묻는다)"""
+        try:
+            return f(*a)
+        except Exception as x:
+            seen = self.__dict__.setdefault("oops", set())
+            if (f.__name__, repr(x)) not in seen and len(seen) < 200:      # 오류 글이 매번 달라도 끝없이 쌓지 않는다
+                seen.add((f.__name__, repr(x)))
+                try:                                # 창 없이 켠 프로그램은 아래에서 적는 글을 볼 곳이 없다. 기록 폴더의 오류.txt에도 남긴다(main.py와 같은 꼴. 서로 다른 오류 20개까지만)
+                    if len(seen) <= 20:
+                        with open(os.path.join(self.dir, "오류.txt"), "a", encoding="utf-8", errors="backslashreplace") as h:
+                            h.write(time.strftime("%Y-%m-%d %H:%M:%S\n") + traceback.format_exc() + "\n")
+                except Exception:                   # 적다가 나는 오류 때문에 화면이 멈추면 안 된다
+                    pass
+                traceback.print_exc()
+            return None
+
     def state(self, purpose=None):
         with self.lock:
             c = self.current()
@@ -1829,9 +1872,13 @@ class Engine:
             best = min((r["ms"] for r in rows if r["clean"]), default=None)
             o["laps"] = [dict(id=r["id"], num=r["num"], ms=r["ms"], clean=r["clean"], why=r["why"], tyre=TYRES.get(r["tyre"], ""), age=r["age"],
                               d=round((r["ms"] - best) / 1000, 3) if best else None, purpose=PURPOSE[r["purpose"]]) for r in reversed(rows)]
+            o["drill"] = self.safe(self.drill_brief, track, car, p)
             if g and g["n"]:
                 o["symptoms"], o["cause"] = self.symptoms(g, p), dict(self.cause(g), gears=self.gears(g))
                 E = self.effect(g)
+                if E:                                   # 추천 항목마다 어디가 덜, 어디가 더 미끄러지는지(화면의 작은 그림)
+                    o["fx"] = self.safe(views.fx, E, a["plan"]["rows"] if a["state"] == "plan" else a["picks"])
+                o["card"] = self.safe(self.card, track, car, p, setup, a, g, E)
                 if E and tried is not None:             # 예전 랩을 다시 계산하는 동안에는 무엇이 더 나빴는지 아직 모른다
                     o["cause"]["cures"] = self.cures(g, E, [k for k in (RACE_KEYS if self.prefs["method"] == "parc" and p == "race" else KEYS) if k not in a["skips"]], tried)
                     for n, y in list(o["cause"]["cures"].items()):
@@ -1911,6 +1958,31 @@ class Engine:
         rows = [dict(name=LABEL[q], d=round(d[q], 2), unit=UNIT[q], good=d[q] < 0) for q in effect.WHERE if q in d and abs(d[q]) >= .05 and chance(abs(d[q]), s[q]) >= CLEAR]
         return dict(ref=self.numbers()[g["key"]], rows=sorted(rows, key=lambda r: (not r["good"], -abs(r["d"]))), lap=self.gap(E, [0.0] * len(KEYS), x))
 
+    def road(self, purpose=None):
+        """앞으로의 길(road.roadmap): 화면의 추천을 계속 따랐을 때의 예상. 이미 달린 셋업에 추천이 있을 때만 주고, 그 밖에는 None.
+        화면(state)과 같은 추천을 다시 계산할 뿐, 기억하거나 적지 않는다. 계산이 무거워서(추천을 두 번 더 계산한다) 화면이 따로 묻고, 같은 물음에는 구해 둔 것을 준다"""
+        with self.lock:
+            c = self.current()
+            if not c or not c["setup"]:
+                return None
+            p = purpose if purpose in ("quali", "race") and self.prefs.get("race") else c["purpose"]
+            if not self.prefs.get("race"):
+                p = "quali"
+            track, car, setup = c["track"], c["car"], c["setup"]
+            key, sk = (track, car, p), skey(setup)
+            g = self.groups.get((*key, sk))
+            if not g or not g["n"]:                     # 안 달린 셋업(따라 하는 중이거나 달리기 전 예상)에는 길을 그리지 않는다. 달린 셋업이면 follow()는 늘 None이라 부르지 않는다
+                return None
+            a = self.advice(track, car, p, setup)
+            if a["state"] != "go" or a["est"]:
+                return None
+            stamp = (g["last"], tuple((r["k"], r["to"], r.get("part")) for r in a["picks"]), tuple(a["feels"]), tuple(a["skips"]), self.prefs["method"], self.prefs["count"], bool(self.prefs.get("race")),
+                     tuple(self.bias(q, car) for q in PURPOSE), len(self.plans.get(key, [])), tuple(sorted((k, v[1]) for k, v in (a.get("racek") or {}).items())))
+            old = self.routes.get((*key, sk))
+            if not old or old[0] != stamp:
+                old = self.routes[(*key, sk)] = stamp, road.roadmap(self, track, car, p, setup, a)
+            return old[1]
+
     def top(self, track, car, p, setup):
         """이 트랙에서 같은 차로 가장 빨랐던 셋업과, 지금 셋업에서 다른 항목. 같은 용도로 달린 것이 없으면 다른 용도에서 찾는다"""
         for q in (p, "race" if p == "quali" else "quali"):
@@ -1918,6 +1990,99 @@ class Engine:
             if g:
                 return dict(num=self.numbers()[g["key"]], best=g["best"], ts=g["last"], purpose=PURPOSE[q],
                             rows=[dict(name=NAME[k], frm=fmt(k, setup[k]), to=fmt(k, g["setup"][k])) for k in KEYS if fmt(k, setup[k]) != fmt(k, g["setup"][k])])
+
+    # ---- 코칭: 셋업을 가리지 않고 모은 랩으로 본 운전(drill.py). 읽기만 하고 아무것도 저장하지 않는다
+    DRILL_T = ("t", "v", "th", "br")                    # 랩의 5m 기록 가운데 drill.where가 읽는 것. 이것만 남겨 둔다
+    DRILL_V = ("bk", "pk", "rel", "trail", "vmin", "full", "vex", "fix", "thmin")      # 방금 랩에서 보여 줄 수치(drill.plan의 vals와 같은 것)
+    # 지금 셋업의 셋업 문제(cause.FIELD의 이름)가 있는 코너에서는 그 미끄러짐의 결과인 수치를 운전으로 고치라고 하지 않는다
+    DRILL_DROP = (({"us_in", "us_mid"}, {"vmin"}), ({"rs_out", "spin"}, {"full", "vex"}), ({"rs_in", "lockF", "lockR"}, {"bk", "pk", "rel", "trail"}))
+
+    def drill_rows(self, track, car, purpose):
+        """코칭에 모을 랩(달린 순서): 이 트랙·차·용도의 깨끗한 랩 가운데 가장 최근 것과 같은 타이어·트랙션 컨트롤로 달린 것. 셋업은 가리지 않는다.
+        최고 기록의 4% 안(레이스는 보통 기록의 5% 안. group과 같은 규칙)에서 최근 drill.MOST랩"""
+        rows = [r for r in self.rows if r["clean"] and not r["hidden"] and (r["track"], r["car"], r["purpose"]) == (track, car, purpose)]
+        rows, race = [r for r in rows if (r["tyre"], self.tc(r)) == (rows[-1]["tyre"], self.tc(rows[-1]))], purpose == "race"
+        ref = (A.median([r["ms"] for r in rows]) if race else min(r["ms"] for r in rows)) if rows else 0
+        return [r for r in rows if r["ms"] <= ref * (1.05 if race else 1.04)][-drill.MOST:]
+
+    def drill(self, purpose=None, track=None, car=None):
+        """코칭 화면의 전부: drill.plan의 결과에 트랙·용도, 방금 랩(last), 바꾼 셋업을 아직 달리지 않았는지(testing)를 더한 것.
+        트랙·차·용도를 주지 않으면 state()가 고르는 것. 한 번 계산한 것은 랩·셋업 문제·testing이 같은 동안 그대로 준다(받은 쪽에서 고치면 안 된다)"""
+        with self.lock:
+            c = self.current()
+            p = purpose if purpose in PURPOSE and self.prefs.get("race") else c["purpose"] if c and self.prefs.get("race") else "quali"
+            if track is None:
+                track = c["track"] if c else None
+            if car is None:                             # 지금 트랙이면 지금 차, 다른 트랙이면 거기서 마지막으로 달린 차
+                car = c["car"] if c and c["track"] == track else next((r["car"] for r in reversed(self.rows) if not r["hidden"] and r["track"] == track), None)
+            key, cm = (track, car, p), self.map_for(track) or [] if track is not None else []
+            L_ = self.drill_rows(*key) if cm else []
+            last = next((r for r in reversed(self.rows) if not r["hidden"] and (r["track"], r["car"], r["purpose"]) == key), None) if cm else None
+            sk = skey(c["setup"]) if c and c["setup"] and (c["track"], c["car"]) == (track, car) else None      # 지금 차에 있는 셋업(이 트랙과 차를 보고 있을 때만)
+            Q = self.plans.get(key)
+            # 추천을 받은 뒤 차의 값을 바꿨고 그 셋업으로는 아직 깨끗한 랩이 없다(follow가 '바꾸는 중'으로 보는 조건의 앞부분. 추천을 다시 계산하지 않고 안다)
+            testing = bool(sk and Q and Q[0]["skey"] != sk and not self.feel_of((*key, sk)) and not any((self.groups.get((track, car, q, sk)) or {}).get("n") for q in PURPOSE))
+            now = bool(last and c and not c.get("off") and c["purpose"] == p and c.get("uid") == last["uid"])      # 마지막 랩이 지금 세션의 랩이고, 지금 이 용도로 달리는 중인가(같은 세션이어도 추천에 쓰지 않는 레이스 주행 중이거나 다른 용도로 달리는 중이면 아니다). 화면은 그럴 때만 "방금 랩"이라고 적는다
+            g = self.groups.get((*key, sk))
+            if not (g and g["n"]) and L_:               # 지금 셋업으로 아직 안 달렸으면(다른 트랙을 볼 때도) 마지막으로 달린 셋업의 셋업 문제로 본다
+                g = self.groups.get((*key, L_[-1]["skey"]))
+            flags = {x["n"]: [{k: y[k] for k in ("f", "name", "hit", "of")} for y in x["setup"]] for x in self.cause(g).get("spots", ()) if x["setup"]} if g and g["n"] else {}
+            sig = (tuple(r["id"] for r in L_), last and last["id"], tuple((n, y["f"], y["hit"], y["of"]) for n, v in flags.items() for y in v), testing, now)
+            hit = self.drills.get(key)
+            if hit and hit[0] == sig:
+                return hit[1]
+            o = dict(n=0, sets=0, best=None, best_id=None, median=None, ideal=None, goal=None, corners=[], top=[], last=None)
+            try:
+                o.update(self.drill_plan(L_, last, cm, p, flags))
+            except Exception:                           # 이상한 랩 때문에 추천 화면까지 멈추지 않게 한다. 랩이 바뀔 때까지는 다시 해 보지 않는다
+                traceback.print_exc()
+            o.update(track=track, trackName=TRACKS.get(track, f"트랙 {track}") if track is not None else "", car=car, purpose=p, purposeName=PURPOSE[p], testing=testing, now=now,
+                     race=p == "race", need=max(0, drill.MIN - o["n"]))
+            self.drills[key] = (sig, o)
+            return o
+
+    def drill_plan(self, L_, last, cm, p, flags):
+        """drill()의 계산: 모은 랩 L_의 계획(drill.plan)과, 그 계획에 견준 방금 랩 last.
+        랩마다 5m 기록에서 뽑은 것은 self.marks에 남겨 두므로, 새 랩이 오면 그 랩의 기록 하나만 읽는다"""
+        M, T = {}, {}
+        for r in L_ + ([last] if last and last["clean"] and last not in L_ else []):      # 깨끗하지만 너무 느려서 모으지 않은 방금 랩도 견줘 보여 준다
+            m = self.marks.pop(r["id"], None)           # 꺼냈다 다시 넣는다: 요즘 쓴 것이 뒤로 가서, 넘칠 때 오래 안 쓴 것부터 버린다
+            if m is None:
+                try:
+                    tr = self.store.trace(r["id"])
+                    m = (drill.marks(tr, cm), {k: tr[k] for k in self.DRILL_T}) if tr and all(tr.get(k) for k in self.DRILL_T) else (None, None)      # 읽을 수 없거나 조작 기록이 없는 랩은 뺀다
+                except (KeyError, IndexError, TypeError, ValueError):      # 이상한 기록도 한 번만 읽어 보고 그 랩을 뺀다
+                    traceback.print_exc()
+                    m = (None, None)
+            self.marks[r["id"]] = m
+            if m[0]:
+                M[r["id"]], T[r["id"]] = m
+        for i in list(self.marks)[:-60]:
+            del self.marks[i]
+        L_ = [r for r in L_ if r["id"] in M]
+        t, race = self.timer(p, L_), p == "race"
+        o = drill.plan(L_, T, M, cm, t, flags)
+        for x in o["corners"]:
+            f = {y["f"] for y in x["setup"]}
+            no = {k for on, ks in self.DRILL_DROP if on & f for k in ks}
+            x["cn"] = A.CLASS_NAME[x["cls"]]
+            if "tell" in x:                             # 레이스는 앞차와 타이어가 섞여 있어 무엇을 바꾸라고는 하지 않는다
+                x["tell"] = [] if race else [y for y in x["tell"] if y["k"] not in no]
+        if race and o["n"]:                             # 기름을 뺀 시간이라 랩타임으로 보여 줄 수 없다(cause와 같다)
+            o["ideal"] = o["goal"] = None
+        m = M.get(last["id"]) if last and last["clean"] else None
+        return dict(o, last=dict(id=last["id"], clean=bool(last["clean"]), why=last["why"] or "", check=drill.check(o, last, M, cm, t) if m else [],
+                                 vals={k["n"]: {q: m[i].get(q) for q in self.DRILL_V} for i, k in enumerate(cm) if m[i]} if m else {}) if last else None)
+
+    def drill_brief(self, track, car, p):
+        """추천 화면에 쓸 코칭의 줄거리: 연습할 코너(셋까지)와 거기서 보통 잃는 시간, 코너마다 잃는 시간(통과가 drill.MIN번 넘는 코너). 모은 랩이 없으면 None"""
+        d = self.drill(p, track, car)
+        if not d["n"]:
+            return None
+        C = {x["n"]: x for x in d["corners"]}
+        top = [dict(n=n, cn=C[n]["cn"], lose=C[n]["lose"]) for n in d["top"]]
+        return dict(n=d["n"], sets=d["sets"], best=d["best"], median=d["median"], sum=round(sum(x["lose"] for x in top), 3), need=d["need"], now=d["now"], top=top, big=any(x.get("big") for x in d["corners"]), free=round(sum(x["lose"] for x in top if not C[x["n"]].get("setup")), 3),
+                    lose={x["n"]: x["lose"] for x in d["corners"] if x["of"] >= drill.MIN and not x.get("one") and not (x.get("flat") and x.get("big"))})      # 셋업 차이일 수 있는 코너는 운전 줄에 싣지 않는다
 
     def shape(self, track):
         """트랙 지도: 10m마다의 자리(x, z)와 코너가 있는 자리. 자리가 저장된 가장 빠른 랩으로 그린다. 한 번 만들면 끌 때까지 쓴다"""
@@ -2182,7 +2347,7 @@ class Engine:
                 if k == "method" and v in ("split", "parc") or k == "count" and v in (1, 2, 3) or \
                         k in ("bias_quali", "bias_race") and isinstance(v, (int, float)) and not isinstance(v, bool) and -1 <= v <= 1 or \
                         k in ("auto_quali", "auto_race") and isinstance(v, bool) or \
-                        k == "race" and isinstance(v, bool) or k == "udp" and (v == 0 or valid_port(v)):
+                        k == "race" and isinstance(v, bool) or k == "udp" and (v == 0 or valid_port(v)) or k == "asked" and v is True:      # asked: 파크페르메를 쓰는지 물어본 적이 있다(화면의 질문 카드). send.PREFS에 없어 보내지 않는다
                     if k.startswith("auto_") and v is False and self.prefs.get(k, True):      # 자동을 끄면 저울은 자동이 정해 둔 자리에서 시작한다
                         c = self.current()
                         b = self.lean(is_eq(c["car"]) if c else is_eq(self.rows[-1]["car"]) if self.rows else True)["v"]
@@ -2193,7 +2358,7 @@ class Engine:
                     if k.startswith("bias_"):               # 저울을 직접 옮기면 자동은 꺼진다
                         self.prefs["auto_" + k[5:]] = False
                         self.store.set_pref("auto_" + k[5:], False)
-                    if self.tell:
+                    if self.tell and k != "asked":
                         self.tell.prefs()
                 else:
                     return dict(ok=False)

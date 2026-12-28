@@ -69,6 +69,8 @@ def serve(engine, rx, web_dir, port, on_quit, updater=None, sender=None):
                     return self._send(200, engine.compare(num("lap"), num("ref"), num("track"), pur))
                 if u.path == "/api/history":
                     return self._send(200, engine.history(num("track"), q.get("car") or None))
+                if u.path == "/api/road":
+                    return self._send(200, engine.road(pur))
                 if u.path == "/api/learned":
                     return self._send(200, engine.learned(q.get("car") or None))
                 if u.path == "/api/style":
@@ -77,6 +79,8 @@ def serve(engine, rx, web_dir, port, on_quit, updater=None, sender=None):
                     return self._send(200, engine.shape(num("track")))
                 if u.path == "/api/trace" and num("id") is not None:
                     return self._send(200, engine.store.trace(num("id")) or {})
+                if u.path == "/api/drill":
+                    return self._send(200, engine.drill(pur, num("track"), q.get("car") or None))
                 name = "index.html" if u.path == "/" else u.path.lstrip("/")
                 f = os.path.realpath(os.path.join(web_dir, name))
                 if os.path.commonpath([f, os.path.realpath(web_dir)]) == os.path.realpath(web_dir) and os.path.isfile(f):
