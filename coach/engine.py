@@ -16,7 +16,7 @@ from . import physics
 from . import road
 from . import style
 from . import views
-from .advise import (CHOSEN, CLEAR, EPS, FEEL, FEEL_GROUPS, GIVE, LABEL, LATE, LEAST, LEVEL, LITTLE, MID, MOVES, NEAR, OLD_FEEL, SCALE, SHORT, SMALL, SPIN, STABLE,
+from .advise import (CHOSEN, CLEAR, EPS, FEEL, FEEL_GROUPS, FWKEEP, GIVE, LABEL, LATE, LEAST, LEVEL, LITTLE, MID, MOVES, NEAR, OLD_FEEL, SCALE, SHORT, SMALL, SPIN, STABLE,
                      UNIT, WEIGHT, WING, Advisor, allow, apply_feel, chance, drain, felt_metrics, judge, lapdiff, signed, slackness, told, toll, verdict)
 from .const import KEYS, LIMIT, NAME, PARAMS, RACE_KEYS, SESSIONS, STEP, TC, TRACKS, TYRES, car_key, car_name, fmt, is_eq
 from .model import CLEAN, IDX, METRICS, NOISE, Model, delta
@@ -154,6 +154,8 @@ class Engine:
         for r in (r for L_ in self.plans.values() for p in L_ for r in p.get("picks", [])):
             if not r.get("short"):                       # 1.0에서 저장한 추천에는 짧은 말이 없다
                 r["short"] = "이전 값으로 되돌리기" if r.get("back") else SHORT.get(r.get("metric")) or r.get("why", "")
+            elif r["short"] == "최고 속도 올리기 시험":      # 1.5.0까지의 이름. 기록 화면에는 지금 이름으로 적는다(저장한 것은 그대로 둔다)
+                r["short"] = SHORT["top"]
         for k, gs in self.chains.items():
             gs = [g for g in gs if g["n"]]
             if gs and k not in self.plans:
@@ -1090,7 +1092,7 @@ class Engine:
         return self.feel_of(a) | (self.feel_of((*a[:2], also, a[3])) if also else set())
 
     def kept(self, key, setup, also=None):
-        """이어받은 앞 셋업들에서 고른 느낌. 한 번 고친 것을 다시 키우지 않게 기억한다. 그 뒤에 '안정적인데 느림'을 골랐으면 뒤가 불안하던 것은 풀린 것으로 본다"""
+        """이어받은 앞 셋업들에서 고른 느낌. 한 번 고친 것을 다시 키우지 않게 기억한다. 그 뒤에 '안정적인데 랩타임이 느림'을 골랐으면 뒤가 불안하던 것은 풀린 것으로 본다"""
         out, calm = set(), False
         for a, *_ in self.line(key, setup):
             f = self.picked(a, also)
@@ -1338,13 +1340,15 @@ class Engine:
         else:
             keep, plan = {}, [(purpose, bias, keys, 1 if revert else count, None)]
         picks, held, second, costly, rest, grant, again, full = [], set(), None, None, None, {}, {}, False
+        fwkept = set()                                  # 프론트 윙을 내리면 나아질 수 있지만 권하지 않은 고른 문제
+        down = lambda k, n: k == "FW" and n < 0         # 프론트 윙을 내리는 변경인지
         if part:
             was = self.home(base["key"], base["setup"])[0]
             home = dict(home, **{k: was[k] for k in part})
         elif revert:                                    # 되돌리면서 하나 더 고를 때도, 코너별 변경에서도 지금 셋업에서 직접 낮춘 뒤 윙보다 올리지 않는다
             now_, (home, cut) = cut, self.home(base["key"], bs)
             cut = min((x for x in (now_, cut) if x), key=lambda x: x[1], default=None)
-        # 앞 셋업들에서 고른 문제를 기억한다. 저울을 바꿔 보는 것(다른 방향)과 '안정적인데 느림'은 속도를 원하는 것이라 따지지 않는다
+        # 앞 셋업들에서 고른 문제를 기억한다. 저울을 바꿔 보는 것(다른 방향)과 '안정적인데 랩타임이 느림'은 속도를 원하는 것이라 따지지 않는다
         old_feels = self.kept(base["key"], bs) | self.feel_of(base["key"]) if revert else self.kept(g["key"], setup, also)
         kept = None if not usual or "slow" in feels else felt_metrics(old_feels) - felt
         if kept is not None:
@@ -1370,7 +1374,7 @@ class Engine:
             # 퀄리 때만 쓰는 값은 레이스에서 빼므로 레이스 주행으로는 따지지 않는다. 지난 추천과 앞에서 내준 랩타임은 이어서 센다
             return adv.pick(car, aim, s["setup"], s["m"], b, 0 if revert else gap, 0 if revert else slack, anchor, ks, skip | moved, n,
                             None if quali else s["rm"], lim, env, felt, E, s["done"], None if quali else race_E, lf,
-                            (s["lost"], 0.0 if quali else s["lost_r"]), lock | set(ban), give(aim, b), cont, home, kept, turn)
+                            (s["lost"], 0.0 if quali else s["lost_r"]), lock | set(ban), give(aim, b), cont, home, bs, felt - felt_metrics(old_feels), kept, turn)
         for aim, b, ks, n, part in plan:
             if two and part == "quali":                 # 정해 둔 개수는 항목 수로 센다. 다 썼으면 레이스 값을 바꾸는 항목의 퀄리 값만 더 본다
                 free = count - len({p[0] for p, *_ in picks})
@@ -1381,13 +1385,15 @@ class Engine:
             ban, lead = set(), picks[0][0][2] if picks else None      # lead: 레이스 값으로 처음 고른 것의 점수
             while True:
                 got = choose(aim, b, st, ks, n, rest, part == "quali", ban)
-                sec, cos, end, lf, hd, ag = adv.second, adv.costly, adv.end, adv.left, adv.held, adv.again
+                sec, cos, end, lf, hd, ag, fk = adv.second, adv.costly, adv.end, adv.left, adv.held, adv.again, adv.fwkept
                 full = full or adv.full
                 # 레이스 기준으로 이어서 고르거나, 레이스 값으로 달린 뒤 같은 느낌을 또 골랐을 때 뽑힐 변경은 퀄리 때만 쓰는 값이 아니다
                 # (레이스 쪽은 한 항목을 한 번에 옮기는 폭이 정해져 있어 덜 간 것일 뿐이다). 빼고 다시 고른다. 다음 주행 뒤에 레이스 기준으로 나온다
                 nxt = dict(st, m=apply_feel(st["m"], feels, lev))
                 more = {(p[0], p[1] > 0) for p in got if part == "quali" and p[0] not in keep
                         and any(t[1] * p[1] > 0 for s_, lf_, c_ in ((st, rest, lead), (nxt, None, None)) for t in choose("race", rb, s_, [p[0]], 1, lf_, cont=c_))}
+                if got and part == "quali" and not more and all(fmt(k, end["setup"][k]) == fmt(k, setup[k]) for k in KEYS):
+                    more = {(p[0], p[1] > 0) for p in got}      # 레이스 값을 도로 지금 값으로 돌리기만 하면 퀄리에서 바뀌는 것이 없고, 달려도 같은 카드가 되풀이된다
                 if not more:
                     break
                 ban |= more
@@ -1396,6 +1402,7 @@ class Engine:
             grant.update({(part, p[0]): x for p, x in zip(got, end["grants"])})
             st, rest, held = end, lf, held | hd
             again.update({(part, k): q for k, q in ag.items()})
+            fwkept |= fk
         if E and picks:                                 # 하나씩은 느려지지 않아도 모두 바꾼 것을 한꺼번에 계산하면 느릴 수 있다. 그러면 뒤에서부터 뺀다
             def lap(P):
                 x = [0.0] * len(KEYS)
@@ -1414,6 +1421,8 @@ class Engine:
             while Q and (extra(lambda d: d["lap"]) > max(EPS, ok(Q) + NEAR) or extra(toll) > 0 and r0 + extra(toll) > max(EPS, give("quali", bias) + NEAR)):
                 Q.pop()
             picks = R + Q
+        if any(p[0] == "FW" for p, *_ in picks):        # 프론트 윙을 올리는 카드에서는 "내리지 않습니다"라고 적지 않는다
+            fwkept = set()
         cost = lambda d, n=2: f"랩타임 {signed(d['lap'], n)}초" + (f", 직선 {signed(d['st'])}초" if abs(d.get("st", 0.0)) >= .005 else "")
         total = f"{'리어 윙을 빼고 ' if far else ''}지금까지 따른 추천을 모두 합치면 계산상 " + (f"{abs(way['lap']):.2f}초 {'느려' if way['lap'] > 0 else '빨라'}졌습니다" if abs(way["lap"]) >= .005 else "랩타임은 그대로입니다") \
             + (f"(직선 {signed(way['st'])}초)." if abs(way["st"]) >= .005 else ".")
@@ -1432,15 +1441,18 @@ class Engine:
                 q = min((q for q in felt if q in d), key=lambda q: d[q] / max(1e-6, s[q]))
                 note.append((stop if paid + toll(d) > cap_c + NEAR and paid > EPS else "고른 문제를 줄이려면 랩타임을 잃습니다.")
                             + (f" 그나마 나은 것: {show(k, n, d, s0)} ({fix(q, d[q])}, {cost(d, 2 if d['lap'] >= .005 else 3)})"
-                               + (f" 설정에서 {PURPOSE[aim_c]} 성향을 안정 쪽으로 옮기면 권합니다." if paid + toll(d) <= GIVE and q in STABLE else "") if d[q] <= -seen(q) else ""))
-            else:
+                               + (f" 설정에서 {PURPOSE[aim_c]} 성향을 안정 쪽으로 옮기면 권합니다." if paid + toll(d) <= GIVE and q in STABLE else "") if d[q] <= -seen(q) and not down(k, n) else ""))
+            elif second or not fwkept:                  # 프론트 윙을 내리면 나아질 수 있는데 "바꿔도 거의 줄지 않습니다"라고 하지 않는다. 아래에서 그 까닭을 적는다
                 note.append("계산으로는 셋업을 바꿔도 거의 줄지 않습니다." + (" 가속을 조금 늦추는 쪽이 더 효과가 있습니다." if "rear_slow" in feels else "")
-                            if E and not second else "줄어드는 양이 작고 확실하지 않아 권하지 않습니다." if E and second[0][4] >= .5 else "고른 문제를 고치면 다른 쪽이 더 나빠져 권하지 않습니다.")
+                            if E and not second else "줄어드는 양이 작고 확실하지 않아 권하지 않습니다." if E and second[0][4] >= .5 else "고른 문제를 고치면 다른 쪽이 더 나빠져 권하지 않습니다." if E
+                            else "고른 문제를 눈에 띄게 줄일 만한 변경이 없거나, 있어도 다른 쪽이 더 나빠져 권하지 않습니다.")
             if E and second and not (costly and not held):      # 무엇을 얼마에 바꾸는 일인지는 알려 준다
                 (k, n, d, s, _), s0 = second
                 q = min((q for q in felt if q in d), key=lambda q: d[q] / max(1e-6, s[q]))
-                if q in SCALE and d[q] <= -seen(q):
+                if q in SCALE and d[q] <= -seen(q) and not down(k, n):
                     note.append(f"그나마 나은 것: {show(k, n, d, s0)} ({fix(q, d[q])}, {cost(d)})")
+            if fwkept:
+                note.append(FWKEEP)
         elif not (picks or revert or feels):
             if held:
                 note.append(f"더 나을 것 같은 변경({', '.join(NAME[k] for k in KEYS if k in held)})은 지난번에 바꿨을 때 더 나빠져서 다시 권하지 않습니다.")
@@ -1455,16 +1467,26 @@ class Engine:
                 note.append(f"예전 버전의 추천으로 쓰던 값({home['RW']})에서 멀어진 리어 윙을 조금씩 되돌립니다.")
             elif far > 0 and "top" not in feels and "RW" not in skip:
                 st_ = led(E, home, near)["st"]
-                note.append(f"리어 윙이 쓰던 값({home['RW']})보다 {far}칸 높습니다" + (f"(계산상 직선 {signed(st_)}초)" if st_ >= .005 else "") + ". 직선이 느리면 '최고 속도 올리기'를 골라 보세요.")
+                note.append(f"리어 윙이 쓰던 값({home['RW']})보다 {far}칸 높습니다" + (f"(계산상 직선 {signed(st_)}초)" if st_ >= .005 else "") + ". 직선이 느리면 '직선 속도 올리기'를 골라 보세요.")
         faint = {q for q in felt if E and q in SMALL and q not in effect.WHERE and sum(p[3].get(q, 0.0) for p, *_ in picks) > -SMALL[q]}      # 모두 바꿔도 줄어드는지 알 수 없는 문제
         if felt and picks:
             z = E.move(done, [sum(p[1] for p, *_ in picks if p[0] == k) for k in KEYS]) if E else {}
             grow = {f: q for f in sorted(feels) for q in FEEL[f][1] if q in SCALE and z.get(q, 0) > (LITTLE if q in effect.WHERE else SMALL[q])}
             if grow:                                    # 앞뒤 문제를 함께 고르면 하나를 줄이는 변경이 다른 것을 키울 수 있다
                 note.append(f"고른 문제 가운데 이번에 조금 나빠지는 것: {', '.join(f'{FEEL[f][0]} {signed(told(q, z[q])[1])}{UNIT[q]}' for f, q in grow.items())}")
-            miss = [FEEL[f][0] for f in sorted(feels) if f not in grow and FEEL[f][1] and set(FEEL[f][1]) & set(bm) and not set(FEEL[f][1]) - rest - faint]
+            if not E:                                   # 계산이 없는 차에서 덤으로 고른 줄이라도, 그 문제를 줄인다고 적히는 줄이 있으면 "못 넣은 것"이 아니다
+                at, eased = dict(bm), set()             # eased: 어느 줄에 줄어든다고 적히는 고른 문제. 모두 합쳐서 줄어들면(눈에 띄게 줄어들면 적히지 않았어도) 그것도 뺀다
+                for p, aim, b, _ in picks:
+                    e = adv.explain(car, aim, bs, at, p, b, slack, gap, anchor, real, felt)
+                    rest = rest - {e["metric"]}
+                    eased |= {q for q in felt if any(x["good"] and x["name"] == told(q, 0.0)[0] for x in e["eff"])}
+                    at = {q: v + p[3].get(q, 0.0) for q, v in at.items()}
+                rest = rest - {q for q in felt & at.keys() if at[q] - bm[q] <= -SMALL.get(q, .05) or q in eased and at[q] < bm[q]}
+            miss = [f for f in sorted(feels) if f not in grow and FEEL[f][1] and set(FEEL[f][1]) & set(bm) and not set(FEEL[f][1]) - rest - faint]
             if miss:
-                note.append(f"이번에 못 넣은 것: {', '.join(miss)}")
+                note.append(f"이번에 못 넣은 것: {', '.join(FEEL[f][0] for f in miss)}")
+            if fwkept & rest & felt_metrics(miss):      # 그 가운데 프론트 윙을 내리면 나아질 수 있는 것
+                note.append(FWKEEP)
             if "rear_slow" in feels and -.05 < z.get("out_slow", 0) <= -.005:      # 화면에는 −0.01°처럼 작게 나온다. 왜 그런지, 무엇이 더 나은지 적는다
                 note.append(f"저속 탈출은 셋업으로 조금만 줄어듭니다(계산상 {signed(z['out_slow'])}°). 가속을 조금 늦추는 쪽이 더 효과가 있습니다.")
             sore = {q for p, _, _, part in picks for q in again.get((part, p[0]), ())}
@@ -1472,10 +1494,12 @@ class Engine:
             if names:
                 note.append(f"이전 셋업에서 고른 문제({', '.join(names)})가 다시 조금 커질 수 있습니다. 모두 불편하면 느낌을 함께 골라 주세요.")
             if "top" in sore:
-                note.append("이전 셋업에서 '최고 속도 올리기'를 골랐지만, 이 변경은 최고 속도를 조금 낮춥니다.")
-            undone = list(dict.fromkeys(NAME[p[0]] for p, _, _, part in picks if kept is not None and (bs[p[0]] - home[p[0]]) * p[1] < 0 and not again.get((part, p[0])) and not (p[0] == "RW" and abs(bs["RW"] - home["RW"]) > WING)))
+                note.append("이전 셋업에서 '직선 속도 올리기'를 골랐지만, 이 변경은 최고 속도를 조금 낮춥니다.")
+            # 고른 문제를 줄이는 줄인지. 내 최고 기록 쪽으로 돌아가는 줄은 아닐 수 있다
+            cures = lambda p, aim, b: any(p[3].get(q, 0.0) <= (-LITTLE if q in SCALE else -.005) for q in felt) or adv.explain(car, aim, bs, bm, p, b, slack, gap, anchor, real, felt - faint, E)["metric"] in felt
+            undone = list(dict.fromkeys(NAME[p[0]] for p, aim, b, part in picks if kept is not None and (bs[p[0]] - home[p[0]]) * p[1] < 0 and not again.get((part, p[0])) and not (p[0] == "RW" and abs(bs["RW"] - home["RW"]) > WING) and cures(p, aim, b)))
             if undone:
-                note.append(f"새로 고른 문제를 줄이려고, 전에 추천한 {', '.join(undone)} 변경을 되돌립니다.")
+                note.append(f"고른 문제를 줄이려고, 전에 추천한 {', '.join(undone)} 변경을 되돌립니다.")
         if {"rear_slow", "rear_mid"} & set(feels) and g.get("ids") and self.by_hand(self.by_id[g["ids"][-1]]):
             note.append("한 단 높은 기어로 나가 보세요. 시험에서는 셋업을 바꿀 때보다 덜 미끄러졌습니다(트랙션 컨트롤 없이, 시속 130km 코너).")
         rows, cur, mm, tgt, tgt_race = [], dict(bs), dict(bm), dict(bs), None
@@ -1545,9 +1569,9 @@ class Engine:
         if g["spread"] and g["spread"] > g["best"] * .008:
             note.append("랩마다 차이가 커서 덜 정확합니다.")
         if parc and purpose == "race" and not rows:
-            left = [x["name"] for x in adv.symptoms(bm, None, [], purpose, bias, felt) if x["sev"] > .3][:2]
-            note.append(f"남은 문제({', '.join(left)})는 레이스 때 못 고칩니다. 위에서 '퀄리'를 눌러 보세요."
-                        if left else "레이스 때 바꿀 값은 지금이 좋습니다.")
+            left = [x["name"] for x in adv.symptoms(bm, None, [], purpose, bias, felt) if x["sev"] > .3 and (x["felt"] or not felt)][:2]
+            note.append("레이스 때 바꿀 값은 지금이 좋습니다." if not left else f"남은 문제({', '.join(left)})는 레이스 때 못 고칩니다. 위에서 '퀄리'를 눌러 보세요."
+                        if felt else f"남은 문제({', '.join(left)})가 불편하면 느낌에서 고르거나, 위에서 '퀄리'를 눌러 보세요.")
         return out
 
     @staticmethod
@@ -1647,11 +1671,13 @@ class Engine:
         except sqlite3.Error:
             pass
 
-    def remember(self, key, setup, a, ts=None, here=False):
-        """이 셋업에서 한 추천을 남긴다. ts: 따라 하는 중에 다시 계산한 것이면 처음 권한 때(권하는 셋업이 그대로일 때만 쓴다). here: 지금 차에 있는 셋업인지. 그때를 함께 적어 둔다(at)"""
+    def remember(self, key, setup, a, ts=None, here=False, seen=True):
+        """이 셋업에서 한 추천을 남긴다. ts: 따라 하는 중에 다시 계산한 것이면 처음 권한 때(권하는 셋업이 그대로일 때만 쓴다). here: 지금 차에 있는 셋업인지. 그때를 함께 적어 둔다(at).
+        seen: 차에 이 셋업이 그대로 있는 것을 보았는지. 못 보았으면(게임 신호가 아직 없다, 기록 화면이다) 예전 버전이 권한 것은 권할 것이 없어졌어도 거두지 않는다:
+        차고에서 이미 따라 했을 수 있고, 퀄리 때만 쓰기로 한 값의 레이스 값도 거기에 있다"""
         sk, L_ = skey(setup), self.plans.get(tuple(key), [])
         old = next((x for x in L_ if x["skey"] == sk), None)
-        if a.get("state") == "ok" and old:              # 랩이 늘거나 계산이 나아져 이제 권할 것이 없으면 이 셋업의 지난 추천은 거둔다
+        if a.get("state") == "ok" and old and (seen or old.get("ver") == CALC):      # 랩이 늘거나 계산이 나아져 이제 권할 것이 없으면 이 셋업의 지난 추천은 거둔다
             self.drop(key, sk)
         if a.get("state") not in ("go", "revert") or not a["picks"]:
             if self.tell and a.get("state") in ("ok", "good"):      # 권할 것이 없다는 것도 적는다
@@ -1846,7 +1872,8 @@ class Engine:
             o["view"]["num"] = self.numbers().get((*key, sk))      # 이미 달린 셋업이면 그 번호
             a = self.follow(key, setup) or self.advice(track, car, p, setup)
             tried = a.pop("tried", None)
-            self.remember(key, setup, a, here=True)
+            own = self.rec.s.setup if self.rec.s and c["live"] and self.rec.s.team is not None else None      # 세션 신호만 왔거나 추천에 쓰지 않는 레이스이면 화면의 셋업은 차의 것이 아니라 마지막 기록의 것이다
+            self.remember(key, setup, a, here=True, seen=bool(own) and skey(tidy(own)) == sk)
             o["advice"] = a
             L_ = self.plans.get(key, [])
             if a["state"] == "wait":                    # 전혀 다른 셋업을 불러왔을 때도 지난 추천을 같이 보여 준다
@@ -1858,6 +1885,8 @@ class Engine:
                     a["raceBack"] = self.back_rows(setup, self.race_values(track, car, setup))
             elif a["state"] == "plan" and (a["plan"]["other"] or a["plan"]["side"] or a["plan"]["over"]):      # 추천에 없던 것까지 바꾸면 추천의 예상은 맞지 않는다
                 a["ahead"] = self.ahead(track, car, p, setup)
+            if any(r["k"] == "FW" for r in (*a["picks"], *(a.get("plan") or {}).get("rows", ()), *a.get("raceBack", ()))):      # 앞서 권한 프론트 윙 올리기를 빼거나 이전 값, 레이스 값으로 되돌리라는 화면에서도 "내리지 않습니다"라고 적지 않는다
+                a["note"] = [n for n in a["note"] if n != FWKEEP]
             a["note"] = a["note"] + self.brake_note(a.get("feels", []), setup) + self.rate_note()
             shown = {a["plan"]["skey"]} if a.get("plan") else {sk}
             if a["state"] == "plan":                    # 바꾸는 중에는 방금 탄 셋업의 상태를 보여 준다
@@ -1915,7 +1944,7 @@ class Engine:
         """셋업 문제가 있는 코너마다, 그 코너만 볼 때 가장 잘 듣는 변경 하나(한 번에 권하는 폭까지)와 랩타임 변화. 느려지지 않는 것이 먼저고, 없으면 조금(MID까지) 느려지는 것까지 본다.
         탈출은 추천과 같이 트랙션 컨트롤 없이 시험한 비율(part, %)도 함께 보고 고른다.
         눈에 띄게 줄이는 것이 없으면 이름 없이 준다(slow: 랩타임을 더 잃으면 줄일 수 있다). 지금 바꿀 수 없거나(파크페르메), 뺐거나, 바꿨더니 더 나빴던 쪽(tried)만
-        들으면 아무 말도 하지 않는다.
+        들으면 아무 말도 하지 않는다. 프론트 윙을 내리는 것도 그렇게 본다(웬만하면 건드리지 않는다).
         휠스핀과 바퀴 잠김은 코너별 계산이 없어서 넣지 않는다"""
         out, moves, S0, at = {}, [], g["setup"], {c["n"]: i for i, c in enumerate(self.map_for(g["track"]) or [])}
         for k in KEYS:
@@ -1923,7 +1952,7 @@ class Engine:
                 if LIMIT[k][0] <= S0[k] + n * STEP[k] <= LIMIT[k][1] and not (k == "FRH" and n < 0 and not E.sure):
                     x = [float(n * (z == k)) for z in KEYS]
                     far = tried.get(k + "-+"[n > 0])
-                    moves.append((k, n, E.vector(x), E.delta(x), k in keys and (far is None or (S0[k] + n * STEP[k] - far) * n <= 0)))
+                    moves.append((k, n, E.vector(x), E.delta(x), k in keys and not (k == "FW" and n < 0) and (far is None or (S0[k] + n * STEP[k] - far) * n <= 0)))
         for y in self.cause(g)["setup"]:
             say, hush = None, False
             for q in (q for q in y["keys"] if q in effect.WHERE):      # 한 코너에 문제가 여럿이면 줄일 수 있는 첫 번째 것
@@ -2206,7 +2235,7 @@ class Engine:
                 g = max((g for g in gs if g["n"]), key=lambda g: g["last"], default=None)
                 x = rec.get(g["skey"]) if g else None
                 if x and x.get("ver") != CALC:
-                    self.remember(key, g["setup"], self.advice(*key, g["setup"]))      # 예전 계산으로 마지막 셋업에 남긴 추천은 지금 계산으로 바꾼다
+                    self.remember(key, g["setup"], self.advice(*key, g["setup"]), seen=False)      # 예전 계산으로 마지막 셋업에 남긴 추천은 지금 계산으로 바꾼다
                     rec = {x["skey"]: x for x in self.plans.get(key, [])}
                 for i, g in enumerate(gs):
                     b = self.brief(g)

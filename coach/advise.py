@@ -25,7 +25,7 @@ CURE = dict(out_slow="저속 코너 탈출에서 뒤가 미끄러지는 것을 �
 SHORT = dict(out_slow="저속 탈출 안정", out_mid="중속 탈출 안정", out_fast="고속 코너 안정", in_rear="진입 때 뒤 안정", in_us="진입 때 앞이 더 돎",
              mid_us_slow="저속에서 앞이 더 돎", mid_us_mid="중속에서 앞이 더 돎", mid_us_fast="고속에서 앞이 더 돎", spin="휠스핀 줄이기", lockF="앞바퀴 잠김 줄이기",
              lockR="뒷바퀴 잠김 줄이기", tf="앞 타이어 온도 낮추기", tr="뒤 타이어 온도 낮추기", wearF="앞 타이어 마모 줄이기", wearR="뒤 타이어 마모 줄이기",
-             brk="제동 거리 줄이기", top="최고 속도 올리기 시험")
+             brk="제동 거리 줄이기", top="직선 속도 올리기 시험")
 UNIT = dict(out_slow="°", out_mid="°", out_fast="°", in_rear="°", in_us="°", mid_us_slow="°", mid_us_mid="°", mid_us_fast="°", spin="초", brk="m", top="km/h",
             lockF="초", lockR="초", tf="℃", tr="℃", wearF="%", wearR="%", lap="초")
 CORNER_KEY = dict(out_slow=("rs_out", ("slow",)), out_mid=("rs_out", ("mid",)), out_fast=("rs_out", ("fast",)),
@@ -38,6 +38,9 @@ WEIGHT = {
                  lockF=.4, lockR=.6, tf=.3, tr=.4, wearF=.5, wearR=.7, lap=.6),
 }
 STABLE = {"out_slow", "out_mid", "out_fast", "in_rear", "spin", "lockR"}
+# 프론트 윙은 웬만하면 건드리지 않는다: 요즘 셋업은 거의 모두 프론트 윙을 끝(50)까지 올려 쓴다. 내리는 추천은 하지 않고, 올리는 추천은 그대로다.
+# 고른 문제를 줄일 것이 달리 없는데 내리면 나아질 수 있으면 그렇다고만 알린다. 내릴지는 운전자가 정한다
+FWKEEP = "프론트 윙을 내리면 나아질 수 있지만, 프론트 윙은 웬만하면 내리지 않습니다."
 FRONT = {"in_us", "mid_us_slow", "mid_us_mid", "mid_us_fast"}
 SPEEDY = {"in_us", "mid_us_slow", "mid_us_mid", "mid_us_fast", "lap"}
 # 추천 하나에서 한 항목을 바꾸는 폭(칸). 윙은 세 칸까지: 점수는 폭에 비례해서, 넓게 두면 직선을 잃으면서도 윙만 크게 옮기라고 하게 된다. 조금씩 바꿔 가며 다른 항목과 나눠 고친다
@@ -49,6 +52,7 @@ WING = 6                                                    # 추천을 여러 �
 # 내가 고른 값(home)에서 한 번에 바꾸는 폭만큼 옮길 때마다, 그쪽으로 더 옮기는 이득을 이만큼으로 줄여서 본다. 한 항목만 계속 옮기지 않고 여러 항목으로 나눠 고치게 한다:
 # 항목 하나의 효과가 계산과 달라도 덜 틀리고, 달리면서 확인하기도 쉽다. 뒤 윙은 직선 속도를 잃으므로 더 줄인다
 LESS = dict({k: .7 for k in KEYS}, RW=.5)
+CAP = 1.3                                                   # 고를 때는 문제가 이보다 심해도 이만큼으로 본다(severity가 멈추는 1.6보다 조금 아래)
 WORTH = .02                                                 # 앞 셋업에서 고른 문제를 다시 키우는 변경은 계산상 이만큼(초)은 빨라져야 권한다
 # ---- 차의 계산(effect)이 있을 때. 변화가 작아도 믿을 수 있어서, 문제의 크기 × 줄어드는 양으로 점수를 매긴다
 SCALE = dict({q: .3 for q in WHERE}, top=1.0, brk=1.0)       # 점수 1에 해당하는 변화(°, km/h, m)
@@ -99,7 +103,7 @@ FEEL_GROUPS = [
                 ("rear_fast", "고속 코너", ("out_fast",))]),
     ("앞이 안 돎", [("us_in", "진입", ("in_us",)), ("us_slow", "저속", ("mid_us_slow",)), ("us_mid", "중속", ("mid_us_mid",)), ("us_fast", "고속", ("mid_us_fast",))]),
     ("브레이크", [("brake", "밀림(잘 안 섬)", ("brk",)), ("lock", "앞바퀴 잠김", ("lockF",)), ("lockR", "뒷바퀴 잠김", ("lockR",))]),
-    ("속도", [("top", "최고 속도 올리기", ("top",)), ("slow", "안정적인데 느림", ())]),
+    ("속도", [("top", "직선 속도 올리기", ("top",)), ("slow", "안정적인데 랩타임이 느림", ())]),
     ("타이어", [("wearF", "앞이 빨리 닳음", ("wearF", "tf")), ("wear", "뒤가 빨리 닳음", ("wearR", "tr"))]),
 ]
 FEEL = {k: (f"{g}({n})" if g in ("뒤가 불안함", "앞이 안 돎") else f"{g} {n}" if k == "brake" else n, ms) for g, L in FEEL_GROUPS for k, n, ms in L}
@@ -121,6 +125,19 @@ def severity(k, v, lev, m):
     ok, bad = lev[k]
     x = (v - ok) / (bad - ok)
     return 0.0 if x <= 0 else min(1.6, x)
+
+
+def capped(m, lev, E=None):
+    """고를 때와 이유를 적을 때 쓸 수치. severity는 1.6에서 멈춰서, 그보다 심한 문제는 줄여도 나아지는 것이 없다고 보게 된다. 그래서 CAP까지만 심한 것으로 본다(얼마나 줄어드는지는 그대로 센다).
+    계산으로 구하는 수치(E)는 변화를 바로 세므로 그대로 둔다"""
+    out = dict(m)
+    for q, (ok, bad) in lev.items():
+        if q in out and not (E and q in E.at):
+            out[q] = min(out[q], ok + CAP * (bad - ok))
+    for a, b in (("wearF", "wearR"), ("wearR", "wearF")):      # 마모는 앞뒤 비율로 본다
+        if a in out and out.get(b, 0) > .05:
+            out[a] = min(out[a], out[b] * (1.12 + .4 * CAP))
+    return out
 
 
 def weights(purpose, bias, slack=0.0, felt=()):
@@ -150,7 +167,8 @@ def signed(v, n=2):
 def apply_feel(m, feels, lev):
     """느낌 버튼은 신호가 못 잡은 문제를 '꽤 나쁨'으로 올려 준다."""
     m = {k: v for k, v in m.items() if k not in CHOSEN}
-    for f in feels:
+    last = "wearF" if (m.get("wearF") or 1.0) > (m.get("wearR") or 1.0) else "wear"      # 앞뒤 마모를 함께 골랐으면 실제로 더 닳는 쪽을 나중에 본다(나중에 본 쪽이 더 닳는 쪽이 된다)
+    for f in sorted(feels, key=lambda f: (f == last, f)):      # 집합의 순서는 켤 때마다 다르다
         for k in FEEL[f][1] if f in FEEL else ():
             if k in lev:
                 ok, bad = lev[k]
@@ -262,7 +280,7 @@ class Advisor:
 
     def pick(self, car, purpose, setup, m, bias=0.0, gap=0.0, slack=0.0, anchor=None, keys=None, skip=(), count=2,
              race_m=None, tried=None, envelope=None, felt=(), E=None, done=None, race_E=None, left=None, spent=None, ban=(), room=None, cont=None, home=None,
-             kept=None, turn=None):
+             start=None, fresh=(), kept=None, turn=None):
         """바꿀 항목을 하나씩 고른다. 돌려주는 값: [(항목, 칸, 점수 이득, 변화, 오차, 더 나아질 확률)]
 
         E: 이 셋업에서 계산한 변화, done: E를 계산한 셋업과 지금 셋업의 차이(칸). race_E: 레이스 주행의 것
@@ -275,12 +293,16 @@ class Advisor:
         kept: 이어받은 앞 셋업들에서 고른 문제와, 다시 이만큼까지는 커져도 되는 양(None이면 따지지 않는다). 이것을 다시 키우거나 추천으로 옮긴 값을 되돌리는 변경은 권하지 않는다.
               지금 고른 문제를 줄이는 변경이면 다른 것으로는 그 절반도 못 줄일 때만 권하고, 그때 다시 커지는 문제가 self.again에 남는다
         turn: 고른 문제 가운데 지난 추천이 손대지 못한 것. 이것부터 고친다
+        start: 이 카드를 고르기 전의 셋업(없으면 setup). fresh: 고른 문제 가운데 이어받은 앞 셋업들에서는 고르지 않았던 것. 계산이 없는 차에서 같은 항목을 되풀이해 옮기지 않게 하는 데 쓴다
+        프론트 윙을 내리는 변경은 고르지 않는다. 남은 고른 문제를 줄일 것이 달리 없을 때 그것만 한 번 보고, 문턱을 모두 넘으면(전에는 권했을 것이면) 그것이 줄이는 고른 문제가 self.fwkept에 남는다.
+        문턱을 못 넘은 프론트 윙 내리기는 다른 항목이 남긴 것이 없을 때만 self.second·self.costly에 남는다(화면은 왜 못 권하는지만 적고 그 변경은 적지 않는다)
         끝나면 self.end에 고른 뒤의 셋업·수치·칸 수·잃은 랩타임과 고른 것마다 잃어도 된다고 본 양이 남는다(이어서 고를 때 쓴다)"""
         tried = tried or {}
         B = self.model.car(car)
         w = weights(purpose, bias, slack * min(1.0, max(0.0, gap) / .3), felt)
         wr = weights("race", bias) if race_m else None
         keys = [k for k in (keys or KEYS) if k not in skip]
+        m, race_m = capped(m, self.lev, E), race_m and capped(race_m, self.lev, race_E)
         cur, mm, rm, out = dict(setup), dict(m), dict(race_m or {}), []
         felt = set(felt) & set(m)
         left0 = set(felt) if left is None else set(left) & felt
@@ -293,7 +315,7 @@ class Advisor:
         push = max((severity(q, m.get(q), self.lev, m) for q in ("in_us", "mid_us_slow", "mid_us_mid", "mid_us_fast")), default=0) > .6
         sev = lambda q, M_: severity(q, M_.get(q), self.lev, M_)
         done = list(done) if done else [0.0] * N
-        home, seen = home or setup, {}
+        home, start, fresh, seen = home or setup, start or setup, set(fresh) & felt, {}
         need = NEED[0] if slack > .3 and (gap > .12 or push) else NEED[1]
 
         def ride(k, n, M_, E_):
@@ -341,6 +363,8 @@ class Advisor:
         calc = lambda q: E is not None and q in SCALE and (q in E.at or q in CHOSEN)      # 계산으로 구하는 수치인지
         free = lambda d: E is not None and max(d["lap"], drain(d)) <= EPS      # 잃는 랩타임이 없는 변경인지
 
+        soft = set()                                   # 계산이 없는 차에서 프론트 윙을 내리면 줄어들 뒤 문제. 눈에 띄게(SMALL) 줄이는 다른 항목이면 줄인다고 본다
+
         def helps(q, k, n, a, d, s):
             """이 변경이 고른 문제 q를 실제로 줄이나. 원래 관계가 있는 항목만 인정한다(우연히 배운 값은 빼고)."""
             if calc(q):                                # 최고 속도와 제동은 더 확실할 때만. 미끄럼은 열에 여섯쯤 맞으면 되고, 랩타임을 잃지 않는 변경은 덜 확실해도 해 볼 만하다: 더 엄하면 오차가 작은 뒤 윙만 남는다
@@ -352,13 +376,37 @@ class Advisor:
                 return pr[0] * n < 0 and d[q] < .5 * s[q] and (.8 * s[q] - d[q]) / (self.lev[q][1] - self.lev[q][0]) > .04
             if pr[0] * n > 0 and d[q] > -2 * s[q]:     # 알려진 방향과 반대로 배운 것은 근거가 뚜렷할 때만
                 return False
-            return sev(q, mm) - sev(q, a) > .04
+            return sev(q, mm) - sev(q, a) > .04 or q in soft and d[q] <= -SMALL.get(q, .05)
+
+        # (계산이 없는 차) k를 n칸 옮기면 q가 나빠진다고 알려져 있나. 관계가 없는 항목에도 배우다 보면 아주 작은 값이 남는데, 최고 속도와 제동은 그것까지 나빠지는 것으로 보면 좋은 항목을 막는다
+        known = lambda q, k, n: PRIOR[q].get(k, (0,))[0] * n > 0
 
         def undo(q, k, n, a, d, s):
             """덤으로 고르는 것이 이미 손본 문제 q를 되돌리나"""
             if calc(q):                                # 지금까지 줄인 양을 눈에 띄게 돌려주면 안 된다
                 return d[q] > min(.1 * SCALE[q], max(.01 * SCALE[q], .15 * (m[q] - mm[q])))
-            return d[q] > 0 if q in CHOSEN else sev(q, a) - sev(q, mm) > .02
+            return d[q] > 0 and known(q, k, n) if q in CHOSEN else sev(q, a) - sev(q, mm) > .02
+
+        def spoils(q, k, n, a, d, s):
+            """(계산이 없는 차) 함께 고른 문제 q를 정말 키우나. 키운다고 알려진 항목이거나, 내 주행에 그 근거가 뚜렷할 때만이다.
+            마모는 앞뒤 비율로 보므로 반대쪽 타이어가 덜 닳아도 이쪽이 심해진 것으로 나오고, 관계가 없는 항목에도 우연히 배운 작은 값이 남는다"""
+            return undo(q, k, n, a, d, s) and (known(q, k, n) or d[q] > 2 * s[q])
+
+        loose = felt & STABLE & set(WHERE)
+
+        def owed(k, n, a, d, s):
+            """(계산이 없는 차) 추천으로 옮긴 항목을 도로 옮겨도 되나: 이번에 새로 고른 문제를 줄이거나, 뒤가 불안하다고 했을 때 리어 타이어 압력을 내리는 것. 그때는 리어 타이어 압력을 올리지 않으므로 되풀이되지 않는다(올리면 덜 미끄러진다는 근거가 뚜렷한 차는 올릴 수 있으므로 아니다)"""
+            return k == "RT" and n < 0 and any(d[q] < 2 * s[q] for q in loose) or any(helps(q, k, n, a, d, s) for q in fresh)
+
+        def back(q, k, n, d, s):
+            """(계산이 없는 차) 추천으로 옮긴 항목을 도로 옮기면 함께 고른 문제 q가 조금이라도 나빠지나. 그 문제와 관계가 알려진 항목만 본다"""
+            return known(q, k, n) and d[q] > (-1.5 * s[q] if q in CHOSEN else LITTLE if q in WHERE else 0)
+
+        def total(q, k, n):
+            """(계산이 없는 차) 이 카드에서 지금까지 고른 것에 k를 n칸 더하면, q가 카드를 고르기 전보다 얼마나 커지나"""
+            x = [round((cur[j] - start[j]) / STEP[j]) for j in KEYS]
+            x[IDX[k]] += n
+            return B[q].predict(x)[0]
 
         def wrong(q, k, n, d, s):
             """최고 속도나 제동을 원하는데 거꾸로 가는 변경인가"""
@@ -395,12 +443,12 @@ class Advisor:
                 return False
             return net > EPS or had + lap > max(EPS, room + NEAR)      # 다른 문제를 고치는 변경은 하나로는 느려지는 것이 눈에 안 보일 때만. 직선 손해까지 모두 세어 room까지다
 
-        def most(q, used):
-            """남은 후보 중 하나로 고른 문제 q를 가장 많이 줄이는 양"""
+        def most(q, used, fw=False):
+            """남은 후보 중 하나로 고른 문제 q를 가장 많이 줄이는 양. 프론트 윙을 내리는 것은 빼고 센다(fw: 그것만 센다)"""
             v = 0.0
             for k in keys:
                 for n in MOVES[k]:
-                    if k not in used and not shut(k, n) and not beyond(k, n) and LIMIT[k][0] <= cur[k] + n * STEP[k] <= LIMIT[k][1] and not (k == "FRH" and n < 0 and not E.sure) and not worse(k, n):
+                    if (k == "FW" and n < 0) == fw and k not in used and not shut(k, n) and not beyond(k, n) and LIMIT[k][0] <= cur[k] + n * STEP[k] <= LIMIT[k][1] and not (E and k == "FRH" and n < 0 and not E.sure) and not worse(k, n):
                         a, d, s, *_ = look(k, n)
                         if q in d and helps(q, k, n, a, d, s) and not over(k, n, a, d, s):      # 권할 수 있는 것 가운데서
                             v = max(v, cut(q, a))
@@ -410,17 +458,24 @@ class Advisor:
         self.second = None                             # 고른 문제에 그나마 나은 변경(권할 만하지는 않은 것)
         self.again = {}                                # 고른 항목 → 그것이 다시 키우는, 앞 셋업에서 고른 문제
         self.held = set()                              # 권할 만하지만 지난번에 더 나빴던 쪽이라 뺀 항목
+        self.fwkept = set()                            # 프론트 윙을 내리면 나아지고 전에는 권했을 것이지만 권하지 않은 고른 문제
+        last, peak = None, {}                          # last: 남은 문제를 줄일 것이 달리 없어서 프론트 윙 내리기만 보는 중(고르지는 않는다). 보고 나면 "more" 나머지에서 고르고, "stop" 멈춘다
         while len(out) < count:
             base = self.score(rm, wr) * .6 if wr else 0
             tops = ([], []), ([], [])                  # 항목마다 가장 나은 변경과, 잃는 랩타임이 없는 것 가운데 가장 나은 변경. 앞의 짝은 앞 셋업에서 고른 문제를 건드리지 않는 것, 뒤의 짝은 다시 키우거나 추천으로 옮긴 값을 되돌리는 것
-            seen.clear()
             used = {k for k, *_ in out}
-            much = {q: most(q, used) * (.5 if q in CHOSEN else .2 if calc(q) else .3) for q in todo} if E else {}
+            if not last:                               # 다시 볼 때는 수치가 그대로라 계산해 둔 것을 쓴다
+                seen.clear()
+                peak = {q: most(q, used) for q in todo} if E else {}
+            much = {q: max(y, most(q, used, True) if last else 0.0) * (.5 if q in CHOSEN else .2 if calc(q) else .3) for q, y in peak.items()}
+            mark, ok = (self.second, self.costly, set(self.held)), set()      # mark: 다시 보기 전에 다른 항목이 남긴 것. ok: 다시 본 프론트 윙 내리기가 문턱을 모두 넘었으면 그것이 줄이는 고른 문제
             for k in keys:
                 if k in used or (out and GROUP[k] == GROUP[out[0][0]] and GROUP[k] != "arb"):
                     continue
                 (lo, hi), row = LIMIT[k], []
                 for n in MOVES[k]:
+                    if (k == "FW" and n < 0) != bool(last):      # 프론트 윙을 내리는 것은 고르지 않는다. 다시 볼 때는 그것만 본다
+                        continue
                     v = cur[k] + n * STEP[k]
                     if not lo <= v <= hi or shut(k, n) or beyond(k, n) or (E and k == "FRH" and n < 0 and not E.sure):      # 차고를 잰 적이 없으면 앞을 더 낮추라고 하지 않는다
                         continue
@@ -433,6 +488,16 @@ class Advisor:
                         continue                       # 덤으로 고르는 것이 고른 문제를 되돌리면 안 된다
                     if not E and felt & FRONT and not todo and any(d.get(q, 0.0) > SMALL[q] for q in FRONT):
                         continue                       # 앞이 안 돈다고 했으면 다른 코너에서라도 앞을 더 둔하게 하는 것은 덤으로 고르지 않는다(계산이 없는 차)
+                    if not E and not last and start[k] != home[k] and not stray(k, n) and not owed(k, n, a, d, s) \
+                            and any(spoils(q, k, n, a, d, s) or (start[k] - home[k]) * n < 0 and back(q, k, n, d, s) for q in felt):
+                        continue                       # 계산이 없는 차: 추천으로 이미 옮긴 항목을, 함께 고른 다른 문제를 키우면서 다시 옮기지 않는다(되돌리는 쪽은 조금만 키워도). 그러면 카드마다 올렸다 내렸다 한다
+                    if not E and not last and k == "RT" and n > 0 and any(d[q] > -2 * s[q] for q in loose):
+                        continue                       # 계산이 없는 차: 뒤가 불안하다고 했으면 직선 속도 때문에 리어 타이어 압력을 올리지 않는다(올리면 덜 미끄러진다는 근거가 뚜렷하면 다르다). 시속 0.1km쯤 얻고, 어느 코너에서나 뒤가 더 미끄러진다
+                    if not E and k == "FW" and n > 0 and any(total(q, k, n) > SMALL[q] for q in loose):
+                        continue                       # 계산이 없는 차: 뒤가 불안하다고 했으면, 이 카드 전체로 그 문제가 눈에 띄게 커지는데 프론트 윙을 올리지는 않는다(1.5.0은 그때 프론트 윙을 내렸다)
+                    if soft and todo and (d["lap"] > s["lap"] or any(d.get(q, 0.0) > SMALL[q] for q in WHERE) or any(d.get(q, 0.0) > SMALL[q] + 1e-9 if q in CHOSEN else spoils(q, k, n, a, d, s) for q in felt)
+                                          or kept is not None and (undone(k, n) or hurt(k, n, a, d)) and not owed(k, n, a, d, s)):
+                        continue                       # 조금만 돕는 항목은 값이 들지 않을 때만 권한다: 랩타임을 잃거나, 어느 미끄럼을 눈에 띄게 키우거나, 함께 고른 문제를 키우거나(최고 속도와 제동은 눈에 띌 때만), 앞서 고친 것을 되돌리면 뺀다
                     sore, cure = hurt(k, n, a, d), any(helps(q, k, n, a, d, s) for q in felt)
                     if kept is not None and not cure and (undone(k, n) or sore and d["lap"] + (0 if E else s["lap"]) > -WORTH):
                         continue
@@ -450,7 +515,7 @@ class Advisor:
                     g0 = e0 = gf = 0.0
                     if E:
                         g0, e0 = self.worth(mm, a, d, s, w, felt)
-                        for q in felt:                 # 계산하지 않는 문제(잠김, 마모)를 골랐으면 그 효과와 오차도 함께 따진다
+                        for q in sorted(felt):         # 계산하지 않는 문제(잠김, 마모)를 골랐으면 그 효과와 오차도 함께 따진다
                             if q in d and not calc(q):
                                 gf += w[q] * (sev(q, mm) - sev(q, a))
                                 o = mm.get("wearR" if q == "wearF" else "wearF") or 1.0
@@ -483,7 +548,7 @@ class Advisor:
                     for q in CHOSEN:                   # 아직 모르는 효과는 직접 해 보고 배우도록 시험 값을 쳐 준다
                         if q in mm and not calc(q) and PRIOR[q].get(k, (0,))[0] * n < 0:
                             g += w[q] * min(.8 * s[q], 1.0) / (self.lev[q][1] - self.lev[q][0])
-                    if g > 0:
+                    if g > 0 and not (soft and todo):  # 프론트 윙 몫으로 한 번 더 볼 때는 값이 들지 않는 변경만 보므로, 많이 옮긴 항목이라고 이득을 줄여 보지 않는다
                         g *= fade(k, n)
                     g -= COST.get(k, .015) + .012 * abs(n) / max(MOVES[k])
                     if anchor and gap > .1:            # 내가 빨랐던 셋업 쪽이면 가산(안정성에 여유가 있을 때 더)
@@ -511,6 +576,10 @@ class Advisor:
                         continue
                     if past(k, n, 1):
                         g -= .25
+                    if last:
+                        if g >= -.3:                   # 고를 만했으면(남은 문제가 있을 때의 문턱 least) 그것이 줄이는 고른 문제를 적어 둔다. 미끄럼은 눈에 띄게 줄어들 때만: 계산한 변화가 SMALL보다 작으면 시험 주행에서 방향도 반밖에 안 맞았다
+                            ok |= {q for q in todo if helps(q, k, n, a, d, s) and cut(q, a) >= much.get(q, 0) and (q not in WHERE or d[q] <= -SMALL[q])}
+                        continue
                     row.append((k, n, g, d, s, a, p if E else None, d0, s0, sore if cure else set(), cure and kept is not None and undone(k, n)))
                 for i, j in ((i, j) for i in (0, 1) for j in (0, 1)):
                     L_ = [c for c in row if bool(c[9] or c[10]) == i and (not j or free(c[3]))]
@@ -518,10 +587,23 @@ class Advisor:
                     if top:
                         tops[i][j].append((math.inf if high and k == "RW" else top[2],
                                            max((c for c in L_ if c[1] * top[1] > 0 and c[2] >= top[2] - ALIKE), key=lambda c: abs(c[1])) if E and todo else top))
-            if not (tops[0][0] or tops[1][0]) and todo and out:      # 남은 문제를 풀 항목이 없으면 나머지에서 고른다
-                todo = set()
+            if last:
+                if ok:                                 # 프론트 윙을 내리면 나아질 수 있지만 권하지 않는다. 화면이 그렇게 적으므로, 다시 보는 동안 프론트 윙이 남긴 것은 지운다
+                    self.fwkept |= ok
+                    self.second, self.costly, self.held = mark
+                elif mark[0] or mark[1]:               # 왜 못 권하는지는 전과 같이 남긴다. 다른 항목이 남긴 것이 있으면 그것만 남긴다: 섞이면 프론트 윙 때문에 적는 "랩타임을 잃습니다"가 다른 항목에도 해당하는 말이 된다
+                    self.second, self.costly = mark[:2]
+                if not E and ok & STABLE and not soft:      # 계산이 없는 차: 뒤 문제를 프론트 윙만큼은 못 줄여도 눈에 띄게 줄이는 다른 항목이 있으면 그것을 권한다. 1.5.0은 그것을 프론트 윙과 함께 덤으로 권했다
+                    soft, last = ok & STABLE, None
+                    continue
+                if last == "stop":
+                    break
+                todo, last, soft = set(), None, set()  # 전처럼 나머지에서 고른다
                 continue
-            least = -.3 if todo else need if not out and cont is None else max(NEED[2], .3 * (out[0][2] if out else cont)) if not felt else .03
+            if not (tops[0][0] or tops[1][0]) and todo and out:      # 남은 문제를 풀 항목이 없으면 나머지에서 고른다. 그 전에 프론트 윙 내리기를 본다
+                last = "more"
+                continue
+            least = .03 if soft and todo else -.3 if todo else need if not out and cont is None else max(NEED[2], .3 * (out[0][2] if out else cont)) if not felt else .03
             best, most_ = [], []
             for L_, F_ in tops:
                 c = max((x for x in L_ if x[1][2] >= least), key=lambda x: x[0], default=(0, None))[1]
@@ -533,6 +615,9 @@ class Advisor:
             best = best[1] if best[1] and (not best[0] or todo and not (high and best[0][0] == "RW") and most_[0] < .5 * eases(best[1])) else best[0]
             if not best and todo != left0 and todo and not out:      # 지난번에 못 고친 문제를 이번에도 못 고치면 고른 것 모두에서 찾는다
                 todo = set(left0)
+                continue
+            if not best and todo:                      # 고른 문제를 줄일 것이 달리 없다: 멈추기 전에 프론트 윙 내리기를 본다
+                last = "stop"
                 continue
             if not best:
                 break
@@ -589,6 +674,7 @@ class Advisor:
     def explain(self, car, purpose, setup, m, p, bias=0.0, slack=0.0, gap=0.0, anchor=None, real=None, felt=(), E=None):
         """고른 항목 하나를 말로 푼다."""
         k, n, g, d, s, c = p
+        m = capped(m, self.lev, E)
         w = weights(purpose, bias, 0.0, felt)
         row = dict(k=k, name=NAME[k], frm=fmt(k, setup[k]), to=fmt(k, round(setup[k] + n * STEP[k], 1)), n=n)
         if E:
