@@ -480,6 +480,9 @@ class Ride:
         self.full = [self.th[i] > .97 and self.br[i] < .02 and self.e0[i] < .95 for i in range(n)]
         # 브레이크를 끝까지 밟은 직선 제동은 그립이 아니라 브레이크 힘이 정한다
         self.stop = [self.br[i] > .9 and self.e0[i] < .93 and self.v[i] > 40 for i in range(n)]
+        # 벽이나 다른 차에 부딪힌 곳: 한계를 훌쩍 넘었거나, 브레이크를 밟지 않았는데 크게 느려졌다(페달에서 발을 떼도 2g보다 크게 느려지지 않는다).
+        # 타이어가 낸 힘이 아니므로 셋업이 달라져도 여기서 달라지는 속도는 없다고 본다. 앞에서 달라진 것은 그대로 이어진다
+        self.hit = [self.e0[i] > 1.3 or self.e0[i] > .5 and not self.full[i] and self.br[i] < .04 and self.ax[i] < (-1.5 if self.th[i] > .5 else -3) * G for i in range(n)]
         return self
 
     def _slide(self, o):
@@ -506,12 +509,14 @@ class Ride:
     def _run(self, de, dD):
         """한계 사용률이 de, 끄는 힘이 dD(m/s²)만큼 달라졌을 때 곳마다의 속도 변화"""
         n, h, v, M = self.n, self.h, self.v, self.M
-        ev, ea, vp, K, e0, full = self.ev, self.ea, self.vp, self.K, self.e0, self.full
+        ev, ea, vp, K, e0, full, hit = self.ev, self.ea, self.vp, self.K, self.e0, self.full, self.hit
         L, x = [0.0] * n, 0.0
         for _ in (0, 1):                                      # 두 바퀴 돌아 출발선의 속도까지 이어지게 한다
             for i in range(n):
                 g = v[i] / h
-                if full[i]:
+                if hit[i]:
+                    pass
+                elif full[i]:
                     q = g + vp[i] + K[i]
                     if q > 0:
                         x = (g * x - dD[i]) / q
@@ -519,7 +524,7 @@ class Ride:
                     q = ev[i] + ea[i] * vp[i]
                     g *= ea[i]
                     x = (g * x - de[i]) / (g + (q if q > 2e-4 else 2e-4))
-                elif e0[i] > .5:
+                elif e0[i] > .5 and (ev[i] > 3e-3 or e0[i] < 1.1):      # 한계를 넘었는데 속도에 따라 사용률이 늘지 않는 곳도 부딪힌 자리다
                     x = -de[i] / (ev[i] if ev[i] > 3e-3 else 3e-3)
                 L[i] = x
         out, x, D0 = [0.0] * n, L[0], self.base[2]
@@ -531,7 +536,7 @@ class Ride:
             elif self.br[i] > .04 and ea[i] < -.002:
                 q = ev[i] + ea[i] * vp[i]
                 g *= -ea[i]
-                x = (g * x - de[i]) / (g + (q if q > 2e-4 else 2e-4))
+                x = x if hit[i] else (g * x - de[i]) / (g + (q if q > 2e-4 else 2e-4))
             else:
                 x = L[i]
             out[i] = x

@@ -17,7 +17,7 @@ from . import road
 from . import style
 from . import views
 from .advise import (CHOSEN, CLEAR, EPS, FEEL, FEEL_GROUPS, FWKEEP, GIVE, LABEL, LATE, LEAST, LEVEL, LITTLE, MID, MOVES, NEAR, OLD_FEEL, SCALE, SHORT, SMALL, SPIN, STABLE,
-                     UNIT, WEIGHT, WING, Advisor, allow, apply_feel, chance, drain, felt_metrics, judge, lapdiff, signed, slackness, told, toll, verdict)
+                     UNIT, WEIGHT, WING, Advisor, allow, apply_feel, capped, chance, drain, felt_metrics, judge, lapdiff, severity, signed, slackness, told, toll, verdict)
 from .const import KEYS, LIMIT, NAME, PARAMS, RACE_KEYS, SESSIONS, STEP, TC, TRACKS, TYRES, car_key, car_name, fmt, is_eq
 from .model import CLEAN, IDX, METRICS, NOISE, Model, delta
 from .rx import valid_port
@@ -66,6 +66,30 @@ def unlike(a, b):
     """두 셋업을 견줄 수 없는 이유("타이어가", 뒤에 "달라"가 온다). 견줄 수 있으면 빈 문자열"""
     w = [n for n, x, y in zip(("타이어", "트랙션 컨트롤"), kit(a), kit(b)) if x != y]
     return "와 ".join(w) + ("가" if w == ["타이어"] else "이") if w else ""
+
+
+RATED = (*effect.WHERE, "brk")      # 똑같이 달려도 게임이 신호를 얼마나 자주 보냈는지에 따라 다르게 재어지는 수치: 미끄럼과 제동 거리
+
+
+def apart(s):
+    """함께 견줄 수 없는 수치(RATED 가운데). s: 랩마다 적은 (갈래들, 1초에 받은 수)의 묶음(Engine.low). 모든 랩에 있는 갈래가 있으면 견줄 수 있다. 10보다 작은 갈래는 미끄럼의 것, 나머지는 제동 거리의 것"""
+    both = set.intersection(*(set(f) for f, _ in s)) if s else {0, 10}
+    return (() if min(both, default=10) < 10 else tuple(effect.WHERE)) + (() if max(both, default=0) >= 10 else ("brk",))
+
+
+def uneven(a, b):
+    """두 셋업의 랩을 모두 써서는 견주지도 배우지도 않을 수치. 함께 견줄 수 있는 랩뿐이면 없다. 랩타임과 나머지는 늘 견준다"""
+    return apart(a["low"] | b["low"])
+
+
+def because(odd, p, q, card=True):
+    """견줄 수 없는 수치(odd)가 있으면 그 까닭과 이름을 적은 말, 없으면 빈 글. p, q: 앞뒤 랩들의 (갈래들, 1초에 받은 수). card: 추천과 기록 화면에 적을 말, 아니면 코너 비교에 적을 말.
+    비슷한 빈도로 받은 랩이 있는데 한쪽만 1.5.1까지의 방법으로 쟀으면 재는 방법 때문이고, 아니면 빈도 때문이다"""
+    if not odd:
+        return ""
+    way = "brk" not in odd and any(max(x) == max(y) and (h > 30) == (j > 30) and (min(x) < 2) != (min(y) < 2) and max(h, j) < A.LOW for x, h in p for y, j in q)
+    what = "과 ".join(n for k, n in (("in_rear", "미끄러짐"), ("brk", "제동 거리" if card else "페달")) if k in odd)
+    return (("1.5.1까지와 " if card else "") + "재는 방법이" if way else "게임 신호를 받은 빈도가") + f" 달라 {what}" + (("는" if "brk" in odd else "은") if card else "")
 
 
 class Engine:
@@ -135,7 +159,8 @@ class Engine:
         for r in self.rows:
             v, b = old.get(r["id"], ("", None))
             if self.counts(r):
-                if v[:-1] == self.stamp(r) and (not b or "to" in b) and not (v[-1] == "n" and r["track"] in self.roads):
+                same = v[:-1] == self.stamp(r)          # 뒤의 것: 원본을 비운 오래된 랩(store.thin)은 다시 계산할 수 없으니 그대로 쓴다
+                if same and (not b or effect.kept(b)) and not (v[-1] == "n" and r["track"] in self.roads) or same and b and "to" in b and effect.sane(b) and not self.store.trace(r["id"]):
                     if b:                               # 다른 셋업으로 달리게 하지 못했던 것은 켤 때 한 번 더 해 본다
                         b["to"] = {k: x for k, x in b["to"].items() if x}
                     self.phys[r["id"]], self.tail[r["id"]] = b, v[-1]
@@ -185,8 +210,8 @@ class Engine:
     def queue(self, keys):
         """이 셋업들에서 아직 안 한 것을 줄 세운다"""
         parts = {}
-        for *_, a, b in self.tests:                     # 같은 조건의 랩끼리만 견주는 셋업은 그 랩들도
-            for g in (a, b):
+        for *_, dy, a, b in self.tests:                 # 같은 조건의 랩끼리만 견주는 셋업은 그 랩들도. 제동 거리만 견주는 랩은 계산이 필요 없다
+            for g in (a, b) if dy.keys() != {"brk"} else ():
                 parts.setdefault(g["key"], []).append(g)
         for k in keys:
             to = self.near(k)
@@ -322,7 +347,7 @@ class Engine:
         if k not in self.gains:
             T = {}
             for r in reversed(self.rows):
-                b, L_ = self.phys.get(r["id"]), T.setdefault((r["track"], r["tyre"], self.tc(r)), [])      # 타이어가 다르면 같은 트랙이어도 따로 배운다
+                b, L_ = self.phys.get(r["id"]), T.setdefault((r["track"], r["tyre"], self.tc(r), self.low(r)[0][0]), [])      # 타이어나 신호를 받은 빈도가 다르면 같은 트랙이어도 따로 배운다
                 if b and not r["hidden"] and is_eq(r["car"]) == k[0] and self.cars[r["team"]] is c and len(L_) < 40 and b["n"] == len(r["corners"]):
                     L_.append((b, r["corners"]))
             self.gains[k] = effect.gain([L_ for L_ in T.values() if len(L_) > 1], c.P.get("seen", (1.0,) * len(effect.SLIP)))
@@ -407,13 +432,15 @@ class Engine:
         else:
             cm = self.map_for(i["track"], n, g)
         tc = max(lap.tc, key=lap.tc.get) if lap.tc else None
-        cs = A.corners(raw, cm, A.HELD if tc else A.SPIN)
+        cs, hz = A.corners(raw, cm, A.HELD if tc else A.SPIN), round(len(raw["d"]) / (ms / 1000))
+        if hz < A.LOW:
+            A.reslip(raw, cs, cm)
         if i.get("gearbox") == 3:                       # 자동 변속이면 기어는 운전자가 고른 것이 아니다
             for c in cs:
                 c and c.pop("gear", None)
         sums = A.summarize(raw, cs, cm)
         sums["brk"], sums["bp"] = A.braking(g["v"], g["br"]), lap.setup.get("bp")
-        sums["hz"], sums["game"] = round(len(raw["d"]) / (ms / 1000)), s.game
+        sums["hz"], sums["game"] = hz, s.game
         sums["tc"], sums["box"] = tc, i.get("gearbox")
         sums["geo"], sums["eb"], sums["cond"] = [lap.setup.get(k) for k in ("fc", "rc", "ft", "rt")], lap.setup.get("eb"), L.cond(s, lap)      # 추천하지 않는 셋업 값(캠버, 토, 엔진 브레이크)과 랩의 조건
         why = []
@@ -451,7 +478,7 @@ class Engine:
         sums["st"], sums["ends"] = style.measure(trace), 1
         A.true_ends(cs, trace["t"], cm, ms)
         self.brakes(cs, trace["br"], cm)
-        sums["bk"] = sums["cut"] = 1
+        sums["bk"], sums["cut"] = 1, 2 if hz < A.LOW else 1      # cut 2: 미끄럼을 이은 신호에서 잰 랩(A.reslip)
         if off:                                         # 레이스는 다섯 랩에 하나만 그래프까지 보낸다
             self.tell.lap(row, trace if lap.num % 5 == 0 else None, cm, False)
             return
@@ -481,8 +508,8 @@ class Engine:
 
     # ---- 묶음과 학습
     def group(self, key, rows, only=None):
-        """같은 트랙·차·용도·셋업의 랩을 합친 결과. only: 이 조건(kit)으로 달린 랩만"""
-        rows, at = [r for r in rows if only in (None, (r["tyre"], self.tc(r)))], key if only is None else (key, only)
+        """같은 트랙·차·용도·셋업의 랩을 합친 결과. only: 이 조건(kit, 뒤에 갈래(low)까지 적으면 그 갈래가 있는 랩만)으로 달린 랩만"""
+        rows, at = [r for r in rows if only is None or only[:2] == (r["tyre"], self.tc(r)) and (len(only) < 3 or only[2] in self.low(r)[0])], key if only is None else (key, only)
         sig = [r["id"] for r in rows]
         c = self.cache.get(at)
         if c and c["sig"] == sig:
@@ -496,14 +523,14 @@ class Engine:
             ok = near[-15:]
         g = dict(sig=sig, key=key, at=at, kits={}, track=key[0], car=key[1], purpose=key[2], skey=key[3], setup=rows[-1]["setup"], n=len(ok), all=len(rows),
                  first=rows[0]["ts"], last=rows[-1]["ts"], uid=rows[-1]["uid"], ids=[r["id"] for r in ok], m={}, pace=None, best=None,
-                 agg=None, best_id=None, spread=None, tyre=None, tc=0)
+                 agg=None, best_id=None, spread=None, tyre=None, tc=0, low=set())
         if ok:
             cm = self.map_for(key[0]) or []
             b = min(ok, key=lambda r: r["ms"])
             ks, al = ([(r["tyre"], self.tc(r)) for r in L_] for L_ in (ok, near))
             g["kits"] = {k: min(15, al.count(k)) for k in al}      # 요즘 랩이 모두 다른 타이어여도, 전에 같은 조건으로 달린 랩은 견줄 수 있다
             g["tyre"], g["tc"] = max(ks[::-1], key=ks.count)      # 가장 많이 달린 조건(kit). 같으면 나중에 달린 쪽
-            g["best"], g["best_id"] = b["ms"] / 1000, b["id"]
+            g["best"], g["best_id"], g["low"] = b["ms"] / 1000, b["id"], {self.low(r) for r in near}      # kits처럼, 요즘 열다섯 랩보다 전에 달린 것까지
             # 견줄 때는 기름(1kg에 0.03초)과 닳은 타이어의 몫을 뺀다. 퀄리의 기록(pace)은 달린 그대로
             age = lambda r: (r.get("age") or 0) if sum(r["wear"] or [0]) > .4 else 0      # 타임 트라이얼의 타이어는 닳지 않는다
             sec = lambda r: r["ms"] / 1000 - .03 * (r["fuel0"] or 0) - AGE * age(r)
@@ -536,10 +563,38 @@ class Engine:
         k = max(both, key=lambda k: (min(a["kits"][k], b["kits"][k]), k == kit(b)))
         return self.only(a, k), self.only(b, k)
 
+    def even(self, a, b, stop=False):
+        """미끄럼(stop: 제동 거리)을 견줄 때 쓸 랩(a, b: pair로 고른 것): 함께 견줄 수 없는 랩이 섞였으면(uneven) 둘 다 달려 본 갈래(low)의 랩끼리.
+        함께 달려 본 갈래가 없으면 그대로. 여러 랩을 달린 셋업에 그런 랩이 하나뿐이어도 그대로: 한 랩은 운전 차이가 너무 크다"""
+        if ("brk" if stop else "in_rear") not in uneven(a, b) or unlike(a, b):
+            return a, b
+        both = sorted((k for k in set.intersection(*({k for f, _ in g["low"] for k in f} for g in (a, b))) if (k >= 10) == stop), reverse=stop)
+        L_ = [tuple(self.group(g["key"], self.by[g["key"]], (*kit(g), k)) for g in (a, b)) for k in both]
+        L_ = [q for q in L_ if all(x["n"] >= min(2, g["n"]) for x, g in zip(q, (a, b)))]
+        return max(L_, key=lambda q: (stop or all(map(self.effect, q)), min(g["n"] for g in q)), default=(a, b))      # 미끄럼은 계산할 수 있는 랩이 먼저, 그다음 랩이 많은 쪽. 같으면 자주 받은 쪽
+
+    def looks(self, a, b):
+        """이웃한 두 셋업에서 배울 것: [(앞 셋업, 지금 셋업, 이 수치만)]. 빈도가 섞였으면 모든 랩으로는 함께 견줄 수 있는 것만 배우고, 미끄럼과 제동 거리는 저마다 견줄 수 있는 랩끼리 그것만 배운다"""
+        a, b = self.pair(a, b)
+        return [(a, b, ())] + [(u, v, part) for part, (u, v) in ((tuple(effect.WHERE), self.even(a, b)), (("brk",), self.even(a, b, True))) if u is not a or v is not b]
+
     def tc(self, r):
         """이 랩의 트랙션 컨트롤. 1.2까지의 랩에는 없으므로 그 뒤 처음 달린 다섯 랩에서 가장 자주 쓴 것과 같았다고 본다"""
         x = r["sums"].get("tc")
         return self.tc0 if x is None else x
+
+    @staticmethod
+    def low(r):
+        """이 랩을 함께 견줄 수 있는 갈래들과, 1초에 받은 신호의 수. 같은 갈래가 하나라도 있는 랩끼리만 견준다.
+        미끄럼의 갈래가 먼저: 0: 60Hz(얼마나 자주 받았는지 적지 않던 버전의 랩도), 1: 드문 신호. 2(10Hz), 3(20, 30Hz), 4(1초에 31~39번): 드문 신호를 1.5.1까지의 방법으로 잰 랩. 미끄럼이 빈도마다 다르게 치우쳐 있다.
+        1초에 40번쯤 받은 랩은 4와 거의 똑같이 잰 것이라 0과도 4와도 견준다.
+        마지막은 제동 거리의 갈래: 받은 빈도(10, 20, 30, 60). 재는 방법은 그대로지만 드물게 받을수록 길게 재어지는 트랙이 있다(60Hz보다 30Hz는 0.8m, 20Hz는 1.2m, 10Hz는 1.9m쯤). 31~39번도 30Hz와 같다"""
+        z = r["sums"]       # 게임에서 고르는 것은 10, 20, 30, 60Hz이고 30Hz로 받은 랩은 30을 넘지 않는다. 그보다 많으면 60Hz로 두고 신호를 잃었거나, 아주 느리게 달렸거나, 게임이 초당 60장을 그리지 못한 랩이다
+        hz = z.get("hz") or 60
+        k = 60 if hz >= A.LOW else 30 if hz >= 25 else 20 if hz >= 15 else 10
+        if hz < A.LOW and z.get("cut") != 2:
+            return (4 if hz > 30 else 3 if hz >= 15 else 2, k), hz
+        return ((1, k) if hz <= 30 else (0, 4, k) if A.LOW <= hz < 1.2 * A.LOW else (0, k)), hz
 
     def old_spins(self):
         """1.2까지는 잘 나가고 있는 가속(슬립비 0.15~0.2)도 휠스핀으로 셌다. 그때 랩의 휠스핀은 쓰지 않는다(저장된 값은 그대로 둔다)"""
@@ -589,8 +644,8 @@ class Engine:
         obs, self.tests, S = [], [], {}                # tests: 무엇을 바꿨더니 어떻게 됐는지, S: 계산한 변화와 잰 변화
         for (t, car, p), gs in chains.items():
             gs = [g for g in gs if g["n"]]
-            for a, b in zip(gs, gs[1:]):
-                x, (a, b) = delta(a["setup"], b["setup"]), self.pair(a, b)
+            for a, b, part in (y for q in zip(gs, gs[1:]) for y in self.looks(*q)):
+                x = delta(a["setup"], b["setup"])
                 if unlike(a, b) or not any(x):
                     continue
                 sc = min(1.8, max(.6, ((1 / a["n"] + 1 / b["n"]) / (2 / 3)) ** .5))
@@ -600,10 +655,16 @@ class Engine:
                 sc *= many
                 if b["first"] - a["last"] > 86400 * 2:
                     sc *= 1.4                          # 며칠 지나면 운전도 달라진다
-                dy = {k: b["m"][k] - a["m"][k] for k in METRICS if k in a["m"] and k in b["m"]}
+                odd = uneven(a, b)
+                dy = {k: b["m"][k] - a["m"][k] for k in METRICS if k in a["m"] and k in b["m"] and k not in odd}
                 dy["lap"], e = lapdiff(a, b)
-                miss, pair = self.missed(a, b, x, dy["lap"])
+                miss, pair = ({}, {}) if part == ("brk",) else self.missed(a, b, x, dy["lap"])
+                pair = {} if "in_rear" in odd else pair
                 dy.update(miss)
+                if part:
+                    dy = {k: y for k, y in dy.items() if k in part}
+                    if not dy:                         # 제동 거리를 잴 수 없는 트랙처럼 배울 것이 없다
+                        continue
                 S.setdefault(car, []).extend((c, y, CLEAN[q] * sc) for q, (c, y) in pair.items())
                 obs.append((car, x, dy, sc, many * e / NOISE["lap"]))
                 self.tests.append((t, car, p, x, dy, a, b))
@@ -645,8 +706,8 @@ class Engine:
     def check(self, car):
         """계산이 실제와 맞았는지. 셋업을 바꿔서 잡음보다 크게 변한 미끄럼 수치(운전 차이를 뺀 것)의 (개수, 계산한 방향이 맞은 개수). 배운 보정은 빼고 본다"""
         n = hit = 0
-        for _, c, _, x, _, a, b in self.tests:
-            E, F = (self.effect(a), self.effect(b)) if c == car else (None, None)
+        for _, c, _, x, dy, a, b in self.tests:
+            E, F = (self.effect(a), self.effect(b)) if c == car and "in_rear" not in uneven(a, b) and dy.keys() != {"brk"} else (None, None)
             if E and F:
                 d, y, sc = E.both(F, x), E.compare(F, x), ((1 / a["n"] + 1 / b["n"]) / (2 / 3)) ** .5
                 v = [d[q] * y[q] for q in y if abs(y[q]) > CLEAN[q] * sc]
@@ -695,8 +756,11 @@ class Engine:
         c = self.causes.get(g["key"])
         if not c:
             rest = [r for x in self.chains.get(g["key"][:3], []) if x is not g and g["kits"] and kit(g) in x["kits"] for r in self.same(self.only(x, kit(g)))]
+            ks, os_ = ([k for r in L for k in self.low(r)[0] if k < 10] for L in (self.same(g), rest))
+            k = max(sorted(set(ks)), key=lambda k: (ks.count(k), os_.count(k)), default=0)      # 이 셋업의 랩 대부분이 미끄럼을 잰 갈래(같으면 견줄 랩이 많은 쪽). 다른 갈래로 잰 랩과 견주면 똑같이 달려도 "이 셋업에서만"이 된다
+            as_ = lambda L: [r for r in L if k in self.low(r)[0]]
             c = cause.split(self.same(g), rest, self.map_for(g["track"]) or [], self.adv(g["car"]).lev, WEIGHT[g["purpose"]],
-                            self.timer(g["purpose"], self.same(g)), self.timer(g["purpose"]))
+                            self.timer(g["purpose"], self.same(g)), self.timer(g["purpose"]), (as_(self.same(g)), as_(rest)))
             if g["purpose"] == "race":                  # 기름을 뺀 시간이라 랩타임으로 보여 줄 수 없다
                 c["ideal"] = c["gain"] = None
             self.causes[g["key"]] = c
@@ -738,12 +802,18 @@ class Engine:
         if unlike(a, b):                                # 타이어나 트랙션 컨트롤이 다르면 달라진 것이 셋업 때문인지 알 수 없다. 좋아졌다고도 나빠졌다고도 하지 않는다
             return dict(verdict(a, b, adv, purpose, bias), clean=False, state="same", rows=[], j=0.0, car=0.0, n=(a["n"], b["n"]), apart=unlike(a, b))
         on = ", ".join(([TYRES.get(a["tyre"], "")] if len(on[0]) > 1 else []) + ([TC[a["tc"]]] if len(on[1]) > 1 else []))      # 여러 조건으로 달린 셋업이면 어느 랩끼리 견줬는지
-        E, F, x = self.effect(a), self.effect(b), delta(a["setup"], b["setup"])
+        rate, two, brk = uneven(a, b), self.even(a, b), self.even(a, b, True)      # 빈도가 섞였으면 미끄럼과 제동 거리(rate)만 저마다 견줄 수 있는 랩끼리(two, brk) 잰 값으로 바꾼다. few, stop: 그 랩 수
+        odd = tuple(k for g, ks in ((two, effect.WHERE), (brk, ("brk",))) for k in uneven(*g) if k in ks)      # 그런 랩이 없어서 견주지 않을 것
+        why = because(odd, a["low"], b["low"])
+        a, b = ({**g, "few": h["n"], "stop": s["n"], "m": {k: q["m"][k] for k in g["m"] for q in (g if k not in rate else s if k == "brk" else h,) if k in q["m"]}} for g, h, s in zip((a, b), two, brk))
+        E, F, x = *map(self.effect, two), delta(a["setup"], b["setup"])
         c = E.compare(F, x) if E and F else None
         if E and F:                                     # 두 셋업에서 함께 잰 코너가 없는 수치는 견주지 않는다
             both = E.common(F)
             a, b = ({**g, "m": {k: y for k, y in g["m"].items() if k in both or k not in effect.WHERE}} for g in (a, b))
-        v = dict(verdict(a, b, adv, purpose, bias, c), clean=bool(c), n=(a["n"], b["n"]), on=on)
+        if odd:                                         # 잰 값끼리는 견주지 않는다. 계산한 변화(judge)는 앞 셋업에서 잰 수준에서 그대로 본다
+            c, b = None if "in_rear" in odd else c, {**b, "m": {k: y for k, y in b["m"].items() if k not in odd}}
+        v = dict(verdict(a, b, adv, purpose, bias, c), clean=bool(c), n=(a["n"], b["n"]), on=on, **(dict(odd=why) if odd else {}))
         return judge(v, a, b, adv, purpose, bias, E, x, F, c) if E else v
 
     def early(self, g):
@@ -1275,6 +1345,8 @@ class Engine:
                 note.append(f"앞 셋업과 {ver['apart']} 달라 비교하지 않았습니다.")
             elif ver.get("on"):
                 note.append(f"같은 조건({ver['on']})으로 달린 랩끼리 비교했습니다." + (" 이 셋업의 그런 랩이 1개라 덜 정확합니다." if ver["n"][1] < 2 else ""))
+            if ver.get("odd"):                         # 기록 화면(app.js)에도 같은 말을 적는다
+                note.append(f"{ver['odd']} 앞 셋업과 비교하지 않았습니다.")
             if ver.get("luck") and ver["n"][1] >= 2 and (ver["dlap"] or 0) > 0:
                 note.append(f"셋업 {ver['ref']}보다 느린 것은 운전 차이로 보입니다." if ver["p"] >= .5 else
                             f"셋업 {ver['ref']}보다 느리지만 운전 차이일 수도 있습니다.")
@@ -1469,10 +1541,18 @@ class Engine:
                 st_ = led(E, home, near)["st"]
                 note.append(f"리어 윙이 쓰던 값({home['RW']})보다 {far}칸 높습니다" + (f"(계산상 직선 {signed(st_)}초)" if st_ >= .005 else "") + ". 직선이 느리면 '직선 속도 올리기'를 골라 보세요.")
         faint = {q for q in felt if E and q in SMALL and q not in effect.WHERE and sum(p[3].get(q, 0.0) for p, *_ in picks) > -SMALL[q]}      # 모두 바꿔도 줄어드는지 알 수 없는 문제
+        grow = {}
         if felt and picks:
             z = E.move(done, [sum(p[1] for p, *_ in picks if p[0] == k) for k in KEYS]) if E else {}
-            grow = {f: q for f in sorted(feels) for q in FEEL[f][1] if q in SCALE and z.get(q, 0) > (LITTLE if q in effect.WHERE else SMALL[q])}
-            if grow:                                    # 앞뒤 문제를 함께 고르면 하나를 줄이는 변경이 다른 것을 키울 수 있다
+            # 계산이 없는 차는 보통 차의 효과로 어림한 값이라 크기를 적지 않는다. 레이스는 레이스 값으로 달리므로 그것만 더한 것도 본다. 잠김과 온도, 마모는 줄마다 적는 문턱처럼 심한 정도로 보고, 온도와 마모는 한 문제이므로 더해서 본다
+            nets = [z] if E else [{q: sum(p[3].get(q, 0.0) for p, *_ in x) for q in felt} for x in (picks, [y for y in picks if y[3] != "quali"])]
+            m_ = capped(bm, lev)
+            rise = lambda q, w: severity(q, m_[q] + w[q], lev, {**m_, q: m_[q] + w[q]}) - severity(q, m_[q], lev, m_) if not E and q not in SCALE and q in m_ and w.get(q) else 0.0
+            bad_ = lambda f, w: any(w.get(q, 0) > (LITTLE if E and q in effect.WHERE else SMALL.get(q, .05) + 1e-9) for q in FEEL[f][1] if q in SCALE) or sum(rise(q, w) for q in FEEL[f][1]) > .06
+            grow = {f: FEEL[f][1][0] for f in sorted(feels) if any(bad_(f, w) for w in nets)}
+            if grow and not E:
+                note.append(f"고른 문제 가운데 이번에 나빠질 수 있는 것: {', '.join(FEEL[f][0] for f in grow)}")
+            elif grow:                                    # 앞뒤 문제를 함께 고르면 하나를 줄이는 변경이 다른 것을 키울 수 있다
                 note.append(f"고른 문제 가운데 이번에 조금 나빠지는 것: {', '.join(f'{FEEL[f][0]} {signed(told(q, z[q])[1])}{UNIT[q]}' for f, q in grow.items())}")
             if not E:                                   # 계산이 없는 차에서 덤으로 고른 줄이라도, 그 문제를 줄인다고 적히는 줄이 있으면 "못 넣은 것"이 아니다
                 at, eased = dict(bm), set()             # eased: 어느 줄에 줄어든다고 적히는 고른 문제. 모두 합쳐서 줄어들면(눈에 띄게 줄어들면 적히지 않았어도) 그것도 뺀다
@@ -1485,7 +1565,7 @@ class Engine:
             miss = [f for f in sorted(feels) if f not in grow and FEEL[f][1] and set(FEEL[f][1]) & set(bm) and not set(FEEL[f][1]) - rest - faint]
             if miss:
                 note.append(f"이번에 못 넣은 것: {', '.join(FEEL[f][0] for f in miss)}")
-            if fwkept & rest & felt_metrics(miss):      # 그 가운데 프론트 윙을 내리면 나아질 수 있는 것
+            if fwkept & rest & felt_metrics(miss if E else [*miss, *grow]):      # 그 가운데 프론트 윙을 내리면 나아질 수 있는 것
                 note.append(FWKEEP)
             if "rear_slow" in feels and -.05 < z.get("out_slow", 0) <= -.005:      # 화면에는 −0.01°처럼 작게 나온다. 왜 그런지, 무엇이 더 나은지 적는다
                 note.append(f"저속 탈출은 셋업으로 조금만 줄어듭니다(계산상 {signed(z['out_slow'])}°). 가속을 조금 늦추는 쪽이 더 효과가 있습니다.")
@@ -1524,6 +1604,11 @@ class Engine:
             else:
                 e["at"] = [] if blind else [x["n"] for x in self.cause(base)["setup"] if e["metric"] in x["keys"]]
             rows.append(e)
+        for f in () if E else grow:                     # "나빠질 수 있는 것"이라고 적은 문제가 어느 줄에도 없으면, 그것을 가장 많이 키우는 줄에 적는다
+            if not any(not x["good"] and x["name"] == told(q, 0.0)[0] for q in FEEL[f][1] for e in rows for x in e["eff"]):
+                y, i, q = max((p[3].get(q, 0.0) / SCALE[q] if q in SCALE else rise(q, p[3]), i, q) for i, (p, *_) in enumerate(picks) for q in FEEL[f][1])
+                if y > 0:
+                    rows[i]["eff"].append(dict(zip(("name", "d"), told(q, round(picks[i][0][3][q], 2))), unit=UNIT[q], good=False))
         if revert:
             back = [dict(k=k, name=NAME[k], frm=fmt(k, setup[k]), to=fmt(k, bs[k]), why="바꾼 뒤 더 나빠져서 이전 값으로 되돌립니다.", short="이전 값으로 되돌리기", src="방금 결과", eff=[], back=True)
                     for k in KEYS if setup[k] != bs[k] and (tgt[k] == bs[k])]
@@ -1570,7 +1655,7 @@ class Engine:
             note.append("랩마다 차이가 커서 덜 정확합니다.")
         if parc and purpose == "race" and not rows:
             left = [x["name"] for x in adv.symptoms(bm, None, [], purpose, bias, felt) if x["sev"] > .3 and (x["felt"] or not felt)][:2]
-            note.append("레이스 때 바꿀 값은 지금이 좋습니다." if not left else f"남은 문제({', '.join(left)})는 레이스 때 못 고칩니다. 위에서 '퀄리'를 눌러 보세요."
+            note.append("레이스 때 바꿀 값은 지금이 좋습니다." if not left else f"남은 문제({', '.join(left)})는 레이스 때 못 고칩니다. 퀄리 전에 바꿀 값이 있는지는 위의 '퀄리'에서 볼 수 있습니다."
                         if felt else f"남은 문제({', '.join(left)})가 불편하면 느낌에서 고르거나, 위에서 '퀄리'를 눌러 보세요.")
         return out
 
@@ -1810,11 +1895,6 @@ class Engine:
             return [f"계속 잠기면 브레이크 압력(지금 {bp}%)을 2~3% 내려 보세요."]
         return []
 
-    def rate_note(self):
-        """게임이 신호를 드문드문 보내는 동안 알린다. 달리기 전의 추천은 그래도 같고, 셋업을 바꾼 뒤에 잰 결과가 거칠다"""
-        hz = self.rec.hz if time.time() - self.live_at < 900 else 0
-        return [f"게임의 UDP Send Rate를 60Hz로 올리면 셋업을 바꾼 결과를 더 정확히 잽니다(지금 {hz}Hz)."] if 0 < hz < 30 else []
-
     def game_note(self, g):
         """이 셋업의 랩이 다른 버전의 게임에서 달린 것이면 두 랩을 새로 달릴 때까지 알린다. 예전 랩에는 버전이 없다"""
         now, v = self.rec.s and self.rec.s.game, [self.by_id[i]["sums"].get("game") for i in g["ids"]]
@@ -1847,7 +1927,7 @@ class Engine:
     def state(self, purpose=None):
         with self.lock:
             c = self.current()
-            o = dict(ver=self.ver, prefs=self.prefs, params=[dict(k=p[0], name=p[1], en=p[2], step=p[5], race=p[0] in RACE_KEYS) for p in PARAMS],
+            o = dict(ver=self.ver, hz=self.rec.hz, prefs=self.prefs, params=[dict(k=p[0], name=p[1], en=p[2], step=p[5], race=p[0] in RACE_KEYS) for p in PARAMS],
                      feels=[dict(name=g, items=[dict(k=k, name=n) for k, n, _ in L]) for g, L in FEEL_GROUPS], total=len(self.rows))
             o["scale"] = self.scale(is_eq(c["car"]) if c else is_eq(self.rows[-1]["car"]) if self.rows else True)
             if not c:
@@ -1887,7 +1967,7 @@ class Engine:
                 a["ahead"] = self.ahead(track, car, p, setup)
             if any(r["k"] == "FW" for r in (*a["picks"], *(a.get("plan") or {}).get("rows", ()), *a.get("raceBack", ()))):      # 앞서 권한 프론트 윙 올리기를 빼거나 이전 값, 레이스 값으로 되돌리라는 화면에서도 "내리지 않습니다"라고 적지 않는다
                 a["note"] = [n for n in a["note"] if n != FWKEEP]
-            a["note"] = a["note"] + self.brake_note(a.get("feels", []), setup) + self.rate_note()
+            a["note"] = a["note"] + self.brake_note(a.get("feels", []), setup)
             shown = {a["plan"]["skey"]} if a.get("plan") else {sk}
             if a["state"] == "plan":                    # 바꾸는 중에는 방금 탄 셋업의 상태를 보여 준다
                 sk = a["plan"]["skey"]
@@ -2089,6 +2169,11 @@ class Engine:
         for i in list(self.marks)[:-60]:
             del self.marks[i]
         L_ = [r for r in L_ if r["id"] in M]
+        hz = {i: self.low(self.by_id[i])[1] for i in M}      # 드문 신호로는 핸들을 고쳐 잡은 횟수가 적게 세어진다(10Hz면 넷에 하나쯤). 10Hz, 20·30Hz, 60Hz가 섞여 있으면 랩이 가장 많은 쪽의 횟수만 쓴다
+        way = [(x > 30) + (x >= 15) for x in hz.values()]
+        for i, w in zip(hz, way):
+            if w != max(way, key=lambda x: (way.count(x), x)):
+                M[i] = [m and dict(m, fix=None) for m in M[i]]
         t, race = self.timer(p, L_), p == "race"
         o = drill.plan(L_, T, M, cm, t, flags)
         for x in o["corners"]:
@@ -2200,7 +2285,7 @@ class Engine:
                 g = sets.setdefault(k, dict(n=num.get(k), car=car_name(r["car"]), purpose=PURPOSE[r["purpose"]], laps=[]))
                 g["laps"].append(dict(id=r["id"], ts=r["ts"], ms=r["ms"], why=r["why"]))
             side = lambda r: dict(self.lap_view(r), n=num.get((r["track"], r["car"], r["purpose"], r["skey"])), car=car_name(r["car"]), purpose=PURPOSE[r["purpose"]], tc=self.tc(r))
-            return dict(track=me["track"], trackName=TRACKS.get(me["track"], f"트랙 {me['track']}"), rows=out, a=side(me), b=side(rr) if rr else None, how=how, lap=lap, ref=ref,
+            return dict(track=me["track"], trackName=TRACKS.get(me["track"], f"트랙 {me['track']}"), rows=out, a=side(me), b=side(rr) if rr else None, how=how, lap=lap, ref=ref, odd=because(apart({self.low(me), self.low(rr)}), {self.low(me)}, {self.low(rr)}, False) if rr else "",
                         sets=list(sets.values()),
                         diff=[dict(name=NAME[k], a=fmt(k, me["setup"][k]), b=fmt(k, rr["setup"][k])) for k in KEYS if rr and me["setup"][k] != rr["setup"][k]])
 
@@ -2241,7 +2326,7 @@ class Engine:
                     b = self.brief(g)
                     a, v = self.prior([x for x in gs[:i] if x["n"]], g, adv, key[2], self.past(key[2])) if g["n"] else (None, None)
                     if a:
-                        b["verdict"] = dict(state=v["state"], dlap=v["dlap"], changes=v["changes"], clean=v["clean"], rows=[r for r in v["rows"] if r["a"] is not None], ref=num[a["key"]], n=v["n"], apart=v.get("apart", ""), on=v.get("on", ""))
+                        b["verdict"] = dict(state=v["state"], dlap=v["dlap"], changes=v["changes"], clean=v["clean"], rows=[r for r in v["rows"] if r["a"] is not None], ref=num[a["key"]], n=v["n"], apart=v.get("apart", ""), on=v.get("on", ""), odd=v.get("odd", ""))
                     if g["n"]:
                         b["sym"], b["cause"] = [x for x in self.symptoms(g, key[2]) if x["sev"] > 0], {k: v for k, v in self.cause(g).items() if k != "spots"}
                     b["num"], b["old"] = num[g["key"]], (rec.get(g["skey"]) or {}).get("ver", CALC) != CALC      # old: 추천이 예전 버전의 것인지
@@ -2295,8 +2380,9 @@ class Engine:
                 n = max((len(v) for v in acc.values()), default=0)
                 tr.append(dict(car=x, name=car_name(x), n=n, laps=sum(g["n"] for k, g in self.groups.items() if k[1] == x),
                                d={m: round(sum(v) / len(v), 2) for m, v in acc.items()}))
+            seen_ = {(*o[:3], o[5]["key"], o[6]["key"]) for o in self.tests}      # 이웃한 셋업 한 쌍이 한 번. 두 빈도로 모두 달린 쌍은 나누어 배우지만(looks) 바꿔 본 것은 한 번이다
             return dict(car=car, carName=car_name(car), cars=[(x, car_name(x)) for x in cars], rows=rows, metrics={m: LABEL.get(m, "랩타임") for m in show},
-                        units={m: UNIT[m] for m in show}, traits=tr, obs=sum(1 for o in self.model.obs if o[0] == car), all=len(self.model.obs),
+                        units={m: UNIT[m] for m in show}, traits=tr, obs=sum(1 for o in seen_ if o[1] == car), all=len(seen_),
                         calc=TRACKS.get(g["track"], f"트랙 {g['track']}") if g else None, check=self.check(car) if g else None,
                         lev={k: dict(name=LABEL[k], ok=v[0], bad=v[1], base=self.level(self.spec(car))[k][0], unit=UNIT[k]) for k, v in self.adv(car).lev.items()})
 

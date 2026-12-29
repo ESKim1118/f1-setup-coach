@@ -24,6 +24,8 @@ FLAT = "on", "FT", "RT"                                       # 게임에서 재
 # 대표 수치가 어느 값을 보는지. analyze.metrics 와 같은 정의
 WHERE = dict(out_slow=(0, ("slow",)), out_mid=(0, ("mid",)), out_fast=(0, ("fast",)), in_rear=(1, A.CLASSES), in_us=(2, A.CLASSES),
              mid_us_slow=(3, ("slow",)), mid_us_mid=(3, ("mid",)), mid_us_fast=(3, ("fast",)))
+# 한 칸에 랩타임이 이만큼(초) 넘게 달라진다는 계산은 쓰지 않는다(여기 없는 항목은 .1): 벽에 부딪힌 랩처럼 타이어의 힘으로 설명되지 않는 랩이다. 실제 랩과 아주 극단적인 셋업에서 나온 가장 큰 값의 세 배쯤
+WILD = dict(FRH=.25, RRH=.45)
 REL = .35                                                     # 계산한 변화의 크기가 이 비율만큼 틀릴 수 있다. 시험 주행에서 계산과 실제를 견준 값. 미끄럼은 바꿔 본 결과에서 줄여 간다(size)
 GAIN = .3, .6                                                 # 미끄럼 배율: 처음 값이 이만큼 틀릴 수 있다, 한 랩 한 코너에서 잰 값의 오차(°)
 RIDE = dict(FRH=1.5, RRH=2.0)                                 # 계산한 차고는 이만큼(칸) 어긋날 수 있다. 바닥이 닿기 시작하는 곳이 그만큼 앞뒤로 움직인다
@@ -103,6 +105,16 @@ def driven(L):
     return dict(k=[round(getattr(L.r, k), 4) for k in FIT], own=own)
 
 
+def sane(b, part=1):
+    """랩 하나의 계산(compute)이 믿을 만한 크기인지. part: WILD의 이만큼까지"""
+    return all(abs(b["eff"][k][0][W * b["n"]] or 0) < part * WILD.get(k, .1) for k in SPAN)
+
+
+def kept(b):
+    """저장해 둔 계산을 그대로 써도 되는지. 1.5.1까지는 부딪힌 자리를 가리지 않았다(hit가 없다). 그때의 계산에 보통 랩에서 드문 큰 값이 있으면 한 번 다시 계산한다"""
+    return "to" in b and sane(b, 1 if "hit" in b else .2)
+
+
 def compute(car, g, cm, setup, fuel=None, road=None, to=None, ground=None):
     """랩 하나에서 항목마다의 효과. to: 그대로 다시 달리게 해 볼 다른 셋업들. 쓸 수 없는 랩은 None
 
@@ -116,13 +128,15 @@ def compute(car, g, cm, setup, fuel=None, road=None, to=None, ground=None):
         lo, hi = (L.to({**setup, k: setup[k] + s * m * STEP[k]}) for s in (-1, 1))
         eff[k] = [[None if x is None or y is None else round((y - x) / (2 * m), 6) for x, y in zip(lo, hi)],
                   [None if x is None or y is None else round((y + x) / (2 * m * m), 7) for x, y in zip(lo, hi)]]
+    if not sane(dict(eff=eff, n=len(cm))):
+        return None
     for k in FIT:                                             # 그립이나 다운포스가 1% 늘 때
         keep = getattr(r, k)
         setattr(r, k, keep * 1.01)
         eff[k] = [None if x is None else round(x, 5) for x in L.shift(r.S)]
         setattr(r, k, keep)
     m = g.get("fh")
-    b = dict(driven(L), g=int(r.g_ok), cor=[round(x, 2) for x in L.cor], n=len(cm), eff=eff, to=rerun(L, to or {}),
+    b = dict(driven(L), g=int(r.g_ok), hit=sum(r.hit), cor=[round(x, 2) for x in L.cor], n=len(cm), eff=eff, to=rerun(L, to or {}),
              low=[round(L.base[-1], 1), round(A.quant([m[i] for i in L.fast], .02), 1) if m and any(m) else None])
     if r.g_ok or road is not ground:
         L = Lap(car, {k: g[k] for k in PLAIN}, cm, setup, fuel, ground)

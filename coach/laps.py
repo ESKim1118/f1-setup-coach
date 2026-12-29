@@ -91,8 +91,13 @@ class Recorder:
 
     @property
     def hz(self):
-        """게임이 지금 1초에 몇 번 보내는지. 게임에서 10, 20, 30, 60 가운데 고르므로 10 단위로 본다. 아직 모르면 0"""
-        return int(round(len(self.gaps) / sum(self.gaps), -1)) if len(self.gaps) >= 30 else 0
+        """게임에서 고른 전송 빈도(10, 20, 30, 60). 아직 모르면 0"""
+        g = sorted(list(self.gaps)[-40:])                   # 최근 것만 보므로 게임에서 빈도를 바꾸면 2초쯤 만에 따라간다
+        g = [x for x in g if .45 < x / g[len(g) // 2] < 2.2]  # 바꾸기 전의 간격과 끊긴 것은 빼고 평균을 낸다. 게임은 장면을 그릴 때 보내므로 60Hz라도 간격이 15·15·20ms처럼 고르지 않다
+        if len(g) < 20:
+            return 0
+        f = len(g) / sum(g)                                   # 30Hz로 받으면 30을 넘지 않는다. 그보다 많으면 60Hz로 두었는데 게임이 초당 60장을 그리지 못하는 것이다
+        return 60 if f > 33 else min((10, 20, 30), key=lambda r: abs(math.log(f / r)))
 
     def feed(self, d):
         h = P.header(d)

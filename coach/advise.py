@@ -22,6 +22,7 @@ CURE = dict(out_slow="저속 코너 탈출에서 뒤가 미끄러지는 것을 �
             lockR="뒷바퀴 잠김을 줄입니다.", tf="앞 타이어 온도를 낮춥니다.", tr="뒤 타이어 온도를 낮춥니다.",
             wearF="앞 타이어 마모를 줄입니다.", wearR="뒤 타이어 마모를 줄입니다.",
             brk="제동 거리를 줄입니다.", top="최고 속도가 실제로 오르는지 시험합니다.")
+TRY = dict(brk=("제동 거리가 실제로 줄어드는지 시험합니다.", "제동 거리 줄이기 시험"), top=(CURE["top"], "직선 속도 올리기 시험"))      # 이 사람의 비교에서는 거꾸로 나왔지만 아직 확실하지 않아 해 보는 것
 SHORT = dict(out_slow="저속 탈출 안정", out_mid="중속 탈출 안정", out_fast="고속 코너 안정", in_rear="진입 때 뒤 안정", in_us="진입 때 앞이 더 돎",
              mid_us_slow="저속에서 앞이 더 돎", mid_us_mid="중속에서 앞이 더 돎", mid_us_fast="고속에서 앞이 더 돎", spin="휠스핀 줄이기", lockF="앞바퀴 잠김 줄이기",
              lockR="뒷바퀴 잠김 줄이기", tf="앞 타이어 온도 낮추기", tr="뒤 타이어 온도 낮추기", wearF="앞 타이어 마모 줄이기", wearR="뒤 타이어 마모 줄이기",
@@ -689,14 +690,16 @@ class Advisor:
                 gain.append((w[q] * (a - b), q, dv))
             elif dv > .06 * span and w[q] > 0:
                 loss.append((w[q] * dv / span, q, dv))
+        tries = []
         for q in CHOSEN:                               # 효과가 확실하지 않아도 이것 때문에 골랐다면 그렇게 말한다
             if q in d and PRIOR[q].get(k, (0,))[0] * n < 0 and not any(y == q for _, y, _ in gain):
                 e = w[q] * min(.8 * s[q], 1.0) / (self.lev[q][1] - self.lev[q][0])
-                if e > .03:
-                    gain.append((e, q, d[q]))
+                if e > .03:                            # 나빠질 것으로 나오면 이득으로 적지 않는다
+                    gain.append((e, q, d[q])) if d[q] < 0 else tries.append((e, q))
         gain.sort(key=lambda x: (x[1] in felt, x[0]), reverse=True)
         loss.sort(reverse=True)
-        top = gain[0][1] if gain else None
+        test = max(tries)[1] if tries and not gain else None      # 달리 좋아지는 것이 없으면 시험이라고 한다
+        top = gain[0][1] if gain else test
         far = anchor and (anchor[k] - setup[k]) * n > 0
         if not top and far and gap > .1:
             why = f"{'탈출은 안정적인데 ' if slack > .15 else ''}내 최고 기록보다 {real if real is not None else gap:.2f}초 느립니다. 그때 셋업({fmt(k, anchor[k])}) 쪽으로 조금 돌립니다."
@@ -706,13 +709,13 @@ class Advisor:
             why = "안정성에 여유가 있어 앞이 더 잘 돌도록 바꿉니다." if turn else "작은 문제들을 고르게 줄입니다."
             src, short = "일반적인 경향", "앞이 더 돌게" if turn else "작은 문제 고르게 줄이기"
         else:
-            why, short = CURE[top], SHORT[top]
+            why, short = TRY[top] if test else (CURE[top], SHORT[top])
             code = PRIOR[top].get(k, (0, 0, "G"))[2]
             src = {"M": "게임에서 직접 잰 값", "D": "주행 기록 통계"}.get(code, "일반적인 경향")
         if not gain and slack:
             gain = [(1, q, d[q]) for q in ("mid_us_mid", "mid_us_slow", "in_us") if d.get(q, 0) < -.03]
         q = top or "mid_us_mid"
-        if self.model.moved(car, q, IDX[k]) > .25:
+        if not test and self.model.moved(car, q, IDX[k]) > .25:
             src = "이 차로 달리며 배운 값"
         eff = [dict(zip(("name", "d"), told(q, round(dv, 2))), unit=UNIT[q], good=good) for L_, good in ((gain[:2], True), (loss[:1], False)) for _, q, dv in L_]
         # 계산이 없는 차: 점수와 그 오차로 나아질 확률을 어림한다
@@ -767,24 +770,29 @@ def lapdiff(a, b):
     return d, (e * e + (WORN * age) ** 2 + (DAYS if away > LATE else 0) ** 2 + (RACE if a["purpose"] == "race" else 0) ** 2) ** .5
 
 
+def rough(a, b, k="few"):
+    """견준 랩 수에 따른 잡음의 배율. 세 랩씩이면 1. few(미끄럼), stop(제동 거리): 그 가운데 일부 랩끼리만 견줬으면(Engine.even) 그 랩 수"""
+    return ((1 / a.get(k, a["n"]) + 1 / b.get(k, b["n"])) / (2 / 3)) ** .5
+
+
 def verdict(a, b, adv, purpose, bias=0.0, clean=None):
     """앞 셋업(a) → 지금 셋업(b)의 실제 결과. a,b: dict(m, pace, laps, n, setup), clean: 운전 차이를 뺀 미끄럼 변화"""
     w, clean = weights(purpose, bias), clean or {}
     b = dict(b, m={**b["m"], **{k: a["m"][k] + d if k.startswith("mid") else max(0.0, a["m"][k] + d) for k, d in clean.items() if k in a["m"] and k in b["m"]}})
     for k in CHOSEN:
         w.pop(k)
-    sc = ((1 / a["n"] + 1 / b["n"]) / (2 / 3)) ** .5
+    sc, sf = rough(a, b, "n"), rough(a, b)
     rows = []
     for k in LABEL:
         if k in a["m"] and k in b["m"] and k in adv.lev and k not in CHOSEN:
             d = b["m"][k] - a["m"][k]
-            z = d / ((CLEAN if k in clean else NOISE)[k] * sc)
+            z = d / ((CLEAN if k in clean else NOISE)[k] * (sf if k in WHERE else sc))
             if abs(z) > .8 and max(severity(k, a["m"][k], adv.lev, a["m"]), severity(k, b["m"][k], adv.lev, b["m"])) > 0:
                 rows.append(dict(name=LABEL[k], a=round(a["m"][k], 2), b=round(b["m"][k], 2), unit=UNIT[k], good=d < 0))
     for k, nm, u, sign in (("vmax", "최고 속도", "km/h", 1), ("brk", "제동 거리(300→200km/h)", "m", -1)):
         if a["m"].get(k) and b["m"].get(k):
             d = b["m"][k] - a["m"][k]
-            if abs(d) > NOISE["top" if k == "vmax" else k] * sc * .8:
+            if abs(d) > NOISE["top" if k == "vmax" else k] * (sc if k == "vmax" else rough(a, b, "stop")) * .8:
                 rows.append(dict(name=nm, a=round(a["m"][k], 1), b=round(b["m"][k], 1), unit=u, good=d * sign > 0))
     dl, e = lapdiff(a, b)
     both = {k: y for k, y in w.items() if k in a["m"] and k in b["m"]}      # 한쪽에서만 잰 것(1.2까지의 랩에는 휠스핀이 없다)은 견주지 않는다
@@ -806,7 +814,7 @@ def judge(v, a, b, adv, purpose, bias, E, x, F=None, clean=None):
     """verdict의 결과(v)를 계산한 변화와 함께 다시 본다. E, F: 앞 셋업(a)과 지금 셋업(b)에서 계산한 변화, x: 바꾼 칸 수, clean: 운전 차이를 뺀 미끄럼 변화
 
     같은 셋업으로 세 랩씩 달려도 랩타임은 0.25초쯤 달라진다. 잰 차이만 보면 좋은 변경도 넷에 하나는 나빠진 것으로 보인다."""
-    w, sc = weights(purpose, bias), ((1 / a["n"] + 1 / b["n"]) / (2 / 3)) ** .5
+    w, sc = weights(purpose, bias), rough(a, b)
     d, s, clean = E.both(F, x) if F else dict(E.delta(x, False)), E.sd(x), clean or {}
     for q in WHERE:
         if q in d and q in a["m"] and q in b["m"]:

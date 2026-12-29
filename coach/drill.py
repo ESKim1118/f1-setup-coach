@@ -173,14 +173,19 @@ def tell(L, F, R, M, i, t):
     """빠른 통과와 보통 통과가 뚜렷하게 다른 수치. 조작을 결과(속도)보다 먼저, 둘까지"""
     out = []
     for k, tol, kind, more, less in TELL:
-        a, b, v = ([M[r["id"]][i].get(k) for r in G] for G in (F, R, L))
+        G_ = F, R, L
+        if k == "fix" and any(M[r["id"]][i].get(k) is None for r in L):      # 드문 신호로 받은 랩에서는 고쳐 잡은 횟수만 세지 못한다. 센 랩끼리 견준다
+            G_ = [[r for r in G if M[r["id"]][i].get(k) is not None] for G in G_]
+            if len(G_[2]) < SAY or min(map(len, G_)) < 2:
+                continue
+        a, b, v = ([M[r["id"]][i].get(k) for r in G] for G in G_)
         if None in v:
             continue
         mF, mR = med(a), med(b)
-        mid, x = (mF + mR) / 2, rho(v, [t(r, i) for r in L])
+        mid, x = (mF + mR) / 2, rho(v, [t(r, i) for r in G_[2]])
         side = sum(1 for q in a if (q - mid) * (mF - mR) > 0) / len(a)
         text = more if mF > mR else less
-        if abs(mF - mR) >= tol and abs(x) >= max(RHO, 1.8 / len(L) ** .5) and (x < 0) == (mF > mR) and side >= SIDE and text:
+        if abs(mF - mR) >= tol and abs(x) >= max(RHO, 1.8 / len(v) ** .5) and (x < 0) == (mF > mR) and side >= SIDE and text:
             f = (lambda q: round(q * 100)) if k in ("pk", "thmin") else (lambda q: 5 * round(q / 5)) if k in ("bk", "rel", "trail", "coast", "full") else round      # 거리는 표처럼 5m 단위로
             out.append(dict(k=k, kind=kind, frm=f(mR), to=f(mF), raw=[mR, mF], rho=round(x, 2), text=text.format(d=abs(f(mF) - f(mR)), a=f(mR), b=f(mF))))
     out.sort(key=lambda q: (q["kind"] != "c", -abs(q["rho"])))

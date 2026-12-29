@@ -7,6 +7,9 @@ CLASS_NAME = {"slow": "저속", "mid": "중속", "fast": "고속"}
 # 이보다 크면 휠스핀으로 세는 뒷바퀴 슬립비. 미는 힘은 0.10~0.14에서 가장 크고 0.18을 넘으면 뚜렷이 준다(measure/README.md).
 # 트랙션 컨트롤도 0.15~0.2를 일부러 유지하고 가끔 조금 넘긴다. 켜고 달린 랩(HELD)에서는 그것까지 놓친 것만 센다
 SPIN, HELD = .2, .25
+# 1초에 이보다 적게 받은 랩은 미끄럼 수치 넷을 이은 신호에서 잰다(reslip). 60Hz로 두고 받은 랩은 보통 53~60이 남지만(0.4m도 안 움직인 신호는 뺀다), 신호를 잃거나 아주 느리게 달리면 30대까지도 내려간다.
+# 그런 랩도 이은 신호에서 재는 쪽이 다 받은 것에 가깝다(실제 녹화에서 셋에 하나를 잃으면 잡음의 0.1배, 받은 그대로는 2배 다르다). 어느 랩과 견줄 수 있는지는 이 문턱이 아니라 Engine.low가 가른다
+LOW = 40
 
 
 def klass(v):
@@ -229,10 +232,11 @@ def turn_in(s, cmap):
     return out
 
 
-def parts(s, cmap):
+def parts(s, cmap, few=0):
     """코너마다 진입·중간·탈출로 볼 신호의 번호. 실제로 달린 값과 계산한 값을 같은 자리에서 비교하려고 따로 구한다.
 
-    E 진입, M 중간, X 탈출, S 휠스핀을 세는 자리(붙어 있는 코너에서 앞 코너와 이어지는 부분까지)"""
+    E 진입, M 중간, X 탈출, S 휠스핀을 세는 자리(붙어 있는 코너에서 앞 코너와 이어지는 부분까지)
+    few: 탈출에서 가속 페달을 밟은 신호가 이보다 많아야 그것만 본다. 아니면 안 밟은 것까지 본다"""
     d, v, th, br, st = (s[k] for k in ("d", "v", "th", "br", "st"))
     out = []
     for c, j in zip(cmap, turn_in(s, cmap)):
@@ -257,7 +261,8 @@ def parts(s, cmap):
                 if th[q] > 0.95 and abs(st[q]) < 0.03 and d[q] - d[go] > 25:
                     break
                 q += 1
-            return [q for q in ([q for q in ex if th[q] > 0.15] or ex) if v[q] > 35]
+            on = [q for q in ex if th[q] > 0.15]
+            return [q for q in (on if len(on) > few else ex) if v[q] > 35]
         X = leave(max(ap, j))
         out.append(dict(ap=ap, i0=i0, i1=i1, E=[q for q in ent if v[q] > 35], M=[q for q in mid if v[q] > 35], X=X, S=leave(ap) if j > ap else X))
     return out
@@ -318,6 +323,19 @@ def corners(s, cmap, spin=SPIN):
         r["lift"] = lifts
         out.append(r)
     return out
+
+
+def reslip(s, cs, cmap):
+    """드문 신호(LOW 미만)로 받은 랩: 코너마다 미끄럼 수치 넷만, 받은 신호 사이를 직선으로 이어 1/60초 간격으로 만든 신호에서 다시 잰다(cs를 고친다).
+
+    받은 그대로는 짧은 진입과 탈출에 신호가 서너 개뿐이라 수치가 비거나 치우친다. 나머지 수치는 받은 그대로 둔다: 휠스핀이나 잠김처럼 시간을 세는 것은 사이를 이으면 짧게 나온다"""
+    k = [round((b - a) * .06) for a, b in zip(s["t"], s["t"][1:])]
+    k = [x if 1 < x <= 12 else 1 for x in k]                # 일시정지처럼 크게 빈 곳은 잇지 않는다
+    f = {q: [a + (b - a) * (j / n) for a, b, n in zip(s[q], s[q][1:], k) for j in range(n)] + s[q][-1:] for q in ("d", "v", "th", "br", "st", "sf", "sr", "gl")}
+    af, ar = [abs(x) for x in f["sf"]], [abs(x) for x in f["sr"]]
+    for c, p in zip(cs, parts(f, cmap, 3)):                 # 3: slip()이 탈출을 재는 데 넷이 넘게 있어야 한다. 가속 페달을 놓는 사이의 이은 값 한두 개만 남으면 잴 수 없다
+        if c and p and "rs_out" in c:                       # 미끄럼을 보내지 않은 랩에는 그 수치가 없다
+            c.update({q: None if x is None else round(x, 2) for q, x in slip(af, ar, p).items()})
 
 
 def part_slips(cs, g, cmap, step=5):

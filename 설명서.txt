@@ -16,7 +16,7 @@ Windows 10 이상에서 됩니다. 설치는 필요 없습니다.
    UDP Telemetry: On
    UDP IP Address: 127.0.0.1
    UDP Port: 20777
-   UDP Send Rate: 60Hz (낮으면 셋업을 바꾼 결과를 덜 정확히 잽니다)
+   UDP Send Rate: 60Hz (가장 정확합니다. 온라인에서 핑이 튀면 10Hz도 됩니다)
    UDP Format: 2026
 
 

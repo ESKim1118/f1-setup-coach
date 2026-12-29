@@ -97,19 +97,20 @@ def driving(rows, i, t):
     return dict(d=round(d, 3), why=why[:2]) if why else None      # 이유가 안 보이면 운전 탓으로 돌리지 않는다
 
 
-def setup(rows, rest, i, cls, lev, w):
-    """거의 매 랩 나오는 문제들. rest: 같은 차로 다른 셋업을 달린 랩"""
+def setup(rows, rest, i, cls, lev, w, like=None):
+    """거의 매 랩 나오는 문제들. rest: 같은 차로 다른 셋업을 달린 랩, like: (rows, rest) 가운데 미끄럼을 한 가지 방법으로 잰 랩만(없으면 모두). 미끄럼은 그것끼리 견준다"""
     out = []
     for k, f in FIELD:
         k = k + cls if k[-1] == "_" else k
         ok, bad = lev[k]
         sev = lambda L: [max(0.0, (r["corners"][i][f] - ok) / (bad - ok)) for r in L if i < len(r["corners"]) and r["corners"][i] and r["corners"][i].get(f) is not None]
-        a, b = sev(rows), sev(rest)
-        x, y = sum(1 for v in a if v > HIT), sum(1 for v in b if v > HIT)
+        a = sev(rows)
+        p, b = map(sev, like if like and f[:2] in ("rs", "us") else (rows, rest))
+        x, y, z = (sum(1 for v in L if v > HIT) for L in (a, b, p))
         n, m = len(a), len(b)
         if not n or n + m < MIN or x * 2 < n:
             continue
-        only = n >= MIN and m >= MIN and y <= .2 * m
+        only = len(p) >= MIN and m >= MIN and z * 2 >= len(p) and y <= .2 * m
         if n >= MIN and x * 3 >= n * 2 or (x + y) * 3 >= (n + m) * 2 or only:
             s = min(1.6, A.median(a))
             out.append(dict(k=k, f=f, name=WHAT[f], hit=x, of=n, sev=round(s, 2), only=only, also=m >= MIN and y * 2 >= m, w=w.get(k, 0) * s))
@@ -132,14 +133,14 @@ def ideal(rows, cmap, t, m=None):
     return tot
 
 
-def split(rows, rest, cmap, lev, w, t, raw=None):
-    """코너별 판정. 셋업 문제와 운전 문제가 한 코너에 같이 있을 수도 있다. raw: 타이어 마모를 빼지 않은 시간(최고 랩과 견줄 값에 쓴다)
+def split(rows, rest, cmap, lev, w, t, raw=None, like=None):
+    """코너별 판정. 셋업 문제와 운전 문제가 한 코너에 같이 있을 수도 있다. raw: 타이어 마모를 빼지 않은 시간(최고 랩과 견줄 값에 쓴다), like: setup에 넘긴다
 
     spots: 지도에 쓸 코너마다의 전부. lose: 보통 랩이 가장 빨랐던 통과보다 잃는 시간(뚜렷하지 않아도 그대로)"""
     S, D, C = [], [], []
     for i, c in enumerate(cmap):
         o = dict(n=c["n"], cn=A.CLASS_NAME[c["c"]])
-        s, d, x = setup(rows, rest, i, c["c"], lev, w), driving(rows, i, t), behind(rows, i, t)
+        s, d, x = setup(rows, rest, i, c["c"], lev, w, like), driving(rows, i, t), behind(rows, i, t)
         C.append(dict(o, setup=[{k: y[k] for k in ("f", "name", "hit", "of", "only", "also")} for y in s], drive=d, lose=round(max(0.0, x[1] - t(x[2], i)), 3) if x else None))
         if s:
             S.append(dict(o, **s[0], keys=[x["k"] for x in s]))
