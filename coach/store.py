@@ -5,6 +5,8 @@ import threading
 import time
 import zlib
 
+from .const import KEYS
+
 SCHEMA = """
 create table if not exists laps(
   id integer primary key, ts real, uid text, num integer, track integer, length integer, stype integer,
@@ -44,11 +46,15 @@ class Store:
         try:
             self.db.executescript(SCHEMA)
             self.db.commit()
-        except sqlite3.OperationalError:                      # 디스크가 가득 차서 새 표(outbox)를 만들지 못했다. 이번에는 메모리에 둔다. 그동안에는 번호도 적지 못하므로 보내지 않는다
+        except sqlite3.OperationalError:                      # 디스크가 가득 차서 새 표를 만들지 못했다. 이번에는 메모리에 둔다. 그동안에는 번호도 적지 못하므로 보내지 않는다
             self.db.rollback()
             if not self._q("select 1 from sqlite_master where name='plan'"):
                 raise
-            self.db.executescript("pragma temp_store=memory;" + SCHEMA.strip().split("\n")[-1].replace("create table", "create temp table"))
+            self.db.execute("pragma temp_store=memory")
+            have = {n for n, in self._q("select name from sqlite_master")}
+            for x in SCHEMA.split(";"):                       # 1.2까지의 기록에는 phys와 road도 없다
+                if x.strip().startswith("create table") and x.split("(")[0].split()[-1] not in have:
+                    self.db.execute(x.replace("create table", "create temp table"))
 
     def _q(self, sql, a=()):
         with self.lock:
@@ -56,8 +62,12 @@ class Store:
 
     def _x(self, sql, a=()):
         with self.lock:
-            c = self.db.execute(sql, a)
-            self.db.commit()
+            try:
+                c = self.db.execute(sql, a)
+                self.db.commit()
+            except sqlite3.Error:
+                self.db.rollback()                            # 못다 적은 것이 다음에 적는 것과 함께 들어가지 않게
+                raise
             return c.lastrowid
 
     def add_lap(self, r, trace):
@@ -78,6 +88,13 @@ class Store:
     def laps(self):
         """달린 순서대로. PC 시계가 뒤로 맞춰져도 순서는 바뀌지 않는다"""
         return [self._row(r) for r in self._q(f"select {','.join(COLS)} from laps where hidden=0 order by id")]
+
+    def erased(self):
+        """기록에서 지운 깨끗한 랩을 달린 때 {(트랙, 차, 용도, 셋업): [때, ...]}"""
+        out = {}
+        for *k, ts in self._q("select track,car,purpose,skey,ts from laps where hidden=1 and clean=1"):
+            out.setdefault((*k,), []).append(ts or 0)
+        return out
 
     def trace(self, i):
         r = self._q("select trace from laps where id=?", (i,))
@@ -105,20 +122,25 @@ class Store:
         self._x("update laps set trace=? where id in (select id from laps order by id desc limit -1 offset ?)",
                 (zlib.compress(b"null"), keep))
 
-    def hide(self, uid, skey, track, car, purpose, on=True):
-        self._x("update laps set hidden=? where uid=? and skey=? and track=? and car=? and purpose=?", (int(on), uid, skey, track, car, purpose))
+    def hide(self, ids):
+        self._x("update laps set hidden=1 where id in (select value from json_each(?))", (json.dumps(ids),))
 
-    def set_car(self, i, car):
-        self._x("update laps set car=? where id=?", (car, i))
+    def set_car(self, i, car, purpose):
+        self._x("update laps set car=?, purpose=? where id=?", (car, purpose, i))
 
-    def move_marks(self, moved, left):
-        """랩의 차가 바뀔 때 느낌, 추천, 빼 둔 항목도 옮긴다. moved: {(트랙, 차, 용도, 셋업): 새 차}, left: 옮긴 뒤에 남은 랩들의 (트랙, 차, 용도, 셋업)"""
+    def move_marks(self, moved, left, ran=None):
+        """랩의 차나 용도가 바뀔 때 느낌, 추천, 빼 둔 항목도 옮긴다. moved: {(트랙, 차, 용도, 셋업): {새 (트랙, 차, 용도, 셋업), ...}}, left: 옮긴 뒤에 남은 랩들의 (트랙, 차, 용도, 셋업)
+        ran: {옛 자리: [(달린 때, 새 자리), ...]}. 느낌과 추천은 그것을 남기기 바로 앞에 달린 랩을 따라간다: 연습만 옮겨지면 레이스 뒤에 남긴 것은 레이스에만 둔다. 앞에 달린 랩이 없으면 새 자리 모두로"""
         with self.lock:
-            for k, new in moved.items():
-                at = "where track=? and car=? and purpose=? and skey=?"
-                self.db.execute(f"insert into feel(ts,track,car,purpose,skey,what) select ts,track,?,purpose,skey,what from feel {at}", (new, *k))
-                self.db.execute(f"insert or ignore into plan select track,?,purpose,skey,ts,body from plan {at}", (new, *k))
-                self.db.execute("insert or ignore into skip select track,?,k from skip where track=? and car=?", (new, *k[:2]))
+            at = "where track=? and car=? and purpose=? and skey=?"
+            old = {k: [self.db.execute(f"select ts, {c} from {t} {at}", k).fetchall() for t, c in (("feel", "what"), ("plan", "body"))] for k in moved}
+            for k, to in moved.items():
+                for new in to:
+                    F, P = ([x for x in L_ if next((q for t, q in reversed((ran or {}).get(k, ())) if t <= x[0] + 2), new) == new] for L_ in old[k])
+                    self.db.executemany("insert into feel(ts,track,car,purpose,skey,what) values(?,?,?,?,?,?)", [(ts, *new, w) for ts, w in F])
+                    self.db.execute(f"delete from feel {at} and (what='good')<>(select what='good' from feel {at} order by ts desc, id desc limit 1)", (*new, *new))      # '좋음'과 문제는 함께 고를 수 없다: 나중에 고른 쪽만 남긴다
+                    self.db.executemany("insert into plan(track,car,purpose,skey,ts,body) values(?,?,?,?,?,?) on conflict do update set ts=excluded.ts, body=excluded.body where (instr(plan.body, '\"asked\": null')>0, excluded.ts)>(instr(excluded.body, '\"asked\": null')>0, plan.ts)", [(*new, ts, b) for ts, b in P])      # 두 용도에서 모두 권했으면 나중 것. 잊은 것(asked가 null)은 뒤로 미룬다
+                    self.db.execute("insert or ignore into skip select track,?,k from skip where track=? and car=?", (new[1], *k[:2]))
                 if k not in left:
                     for t in ("feel", "plan"):
                         self.db.execute(f"delete from {t} {at}", k)
@@ -178,7 +200,14 @@ class Store:
         """{(트랙, 차, 용도): [추천, ...]} 최근 것부터"""
         out = {}
         for t, c, p, b in self._q("select track,car,purpose,body from plan order by ts desc"):
-            out.setdefault((t, c, p), []).append(json.loads(b))
+            try:
+                x = json.loads(b)
+                x["skey"] + "", x["ts"] + x["n"], x["state"], x["best"], [r["k"] for r in x["picks"]], [x["setup"][k] for k in KEYS]
+            except (ValueError, TypeError, KeyError):         # 읽을 수 없거나 빠진 것이 있는 추천 하나 때문에 프로그램이 안 열리지 않게 한다
+                continue
+            if "others" in x:                                 # 이상한 것은 없는 것으로 본다
+                x["others"] = [y for y in x["others"] if isinstance(y, dict) and "state" in y and "picks" in y] if isinstance(x["others"], list) else []
+            out.setdefault((t, c, p), []).append(x)
         return out
 
     def set_plan(self, key, p, keep=60):

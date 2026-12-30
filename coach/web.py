@@ -78,7 +78,7 @@ def serve(engine, rx, web_dir, port, on_quit, updater=None, sender=None):
                 if u.path == "/api/map" and num("track") is not None:
                     return self._send(200, engine.shape(num("track")))
                 if u.path == "/api/trace" and num("id") is not None:
-                    return self._send(200, engine.store.trace(num("id")) or {})
+                    return self._send(200, engine.trace(num("id")) or {})
                 if u.path == "/api/drill":
                     return self._send(200, engine.drill(pur, num("track"), q.get("car") or None))
                 name = "index.html" if u.path == "/" else u.path.lstrip("/")

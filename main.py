@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -78,7 +79,19 @@ def main():
         return
     os.makedirs(d, exist_ok=True)
     try:
-        eng = Engine(d, os.path.join(HERE, "data"))
+        end = time.time() + 60
+        while True:
+            try:
+                eng = Engine(d, os.path.join(HERE, "data"))
+                break
+            except sqlite3.OperationalError as e:       # 먼저 켠 프로그램이 아직 기록을 읽는 중이다(업데이트하고 처음 켤 때는 몇 초 걸린다): 그 화면이 나오면 그것을 연다
+                if running(o.port):
+                    if not o.no_window:
+                        show(o.port)
+                    return
+                if "locked" not in str(e) or time.time() > end:
+                    raise
+                time.sleep(1)
         ports = [int(x) for x in o.udp.split(",") if x.strip().isdigit()] or rx.ports_for(eng.prefs["udp"])
         to = DATA_URL if FROZEN and o.collect is None else o.collect if (o.collect or "").startswith("http://127.0.0.1:") else ""      # 소스로 켜면 보내지 않는다
         snd = send.Sender(eng, to, lambda: abs(time.time() - (r.last or 0)), os.path.join(HERE, "data"))
@@ -94,6 +107,7 @@ def main():
             show(o.port)
         was = time.time()
         while not stop.wait(5):
+            eng.save()                                  # 디스크가 가득 차서 저장하지 못한 랩이 있으면 다시 해 본다
             now = time.time()
             if now - was > 60:                          # PC가 잠들었다 깼다: 잠든 동안은 세지 않는다
                 srv.seen["t"] = now
@@ -102,10 +116,13 @@ def main():
                 break
         srv.shutdown()
         r.stop()
+        eng.save()
         eng.store.close()
     except Exception:
         with open(os.path.join(d, "오류.txt"), "a", encoding="utf-8") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S\n") + traceback.format_exc() + "\n")
+        if upd and upd.auto:                            # 켜지지 않는 버전이었어도, 고친 버전이 나와 있으면 받아 두었다가 다음에 켤 때 바꾼다
+            upd.look()
         raise
 
 

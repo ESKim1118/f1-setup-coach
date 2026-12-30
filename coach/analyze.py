@@ -384,6 +384,28 @@ def brake_points(br, cmap, step=5):
     return out
 
 
+def let_go(th, s, lo):
+    """s에서 lo까지 뒤로 가며, 스로틀을 다 밟고 있던 마지막 칸. 없으면 None"""
+    return next((k for k in range(s, lo - 1, -1) if th[k] > .95), None)
+
+
+def places(cs, tr, cmap, step=5):
+    """탈출 속도(vex)와 풀스로틀(thr)을 지도의 정점에서 잰 같은 자리로 고친다(cs를 고친다): 정점 뒤 80m(구간이 짧으면 그 끝)의 속도, 정점에서 풀스로틀까지의 거리.
+    랩마다의 가장 느린 곳에서 재면, 조금 늦게 돈 랩은 그만큼 뒤에서 재게 되어 같은 자리에서는 느린데도 빠르다고 나온다"""
+    v, th, n = tr["v"], tr["th"], len(tr["v"])
+    for c, m in zip(cs, cmap):
+        x, ib, ip = min(m["b"], m["p"] + 80) / step, min(n - 1, int(m["b"] / step)), min(n - 1, int(m["p"] / step))
+        lo, hi, k = max(math.ceil(m["a"] / step), ip - 12), min(ib, ip + 12), min(n - 2, int(x))
+        if c and lo < hi and k >= 0:
+            c["vex"] = round(v[k] + (v[k + 1] - v[k]) * min(1, x - k))
+            q = min(range(lo, hi + 1), key=lambda q: v[q] + abs(q - ip) * step * .03)
+            if m is not cmap[0] and q - math.ceil(m["a"] / step) < 3:      # 가장 느린 곳이 구간의 첫머리다: 앞 코너에서 나오며 밟은 스로틀을 이 코너의 것으로 세지 않는다
+                q = max((z for z in range(q, hi + 1) if th[z] <= .5), default=q)
+            while q > lo and th[q] > .9 and th[q - 1] > .9:      # 가장 느린 곳에서 이미 다 밟고 있었으면, 다 밟기 시작한 곳까지 뒤로 간다
+                q -= 1
+            c["thr"] = 0 if th[q] > .9 and q == lo else max(0, next((z for z in range(q, ib + 1) if th[z] > .9), ib) * step - round(m["p"]))
+
+
 def braking(v, br, step=5):
     """브레이크를 끝까지 밟은 순간의 감속으로 구한 300→200km/h 제동 거리(m). 짧게만 끝까지 밟는 운전에도 맞게 고속 구간만 본다."""
     acc = []

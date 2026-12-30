@@ -6,6 +6,7 @@ import math
 
 from . import analyze as A
 from .const import KEYS, STEP
+from .model import NOISE
 from .physics import G, Ride, climb
 
 VERSION = 9
@@ -295,6 +296,15 @@ class Effect:
         """{대표 수치: 잰 차이에서 운전 몫을 뺀 것}. self 셋업 → v 셋업"""
         D = self.driver(v, x)
         return {q: self._top([(i, y - D[i]) for i, y in b], None) - self._top(a, None) for q, (a, b) in self.common(v).items()} if D else {}
+
+    def doubt(self, v, x):
+        """compare의 값마다의 오차. 셋업의 몫은 코너마다 비슷하게 나타나고, 한 번 크게 미끄러진 것은 한두 코너만 크게 바꾼다: 코너마다 달라진 정도가 서로 얼마나 다른지에서 구한다"""
+        D, out = self.driver(v, x), {}
+        for q, (a, b) in self.common(v).items() if D else ():
+            L = [y - D[i] - m for (i, y), (_, m) in zip(b, a)]
+            u = sum(L) / len(L)
+            out[q] = (sum((d - u) ** 2 for d in L) / (len(L) - 1) / ((len(L) + 1) // 2)) ** .5 if len(L) > 1 else NOISE[q]
+        return out
 
     @staticmethod
     def key(x):

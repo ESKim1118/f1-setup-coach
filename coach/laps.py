@@ -10,6 +10,7 @@ DEG = math.degrees
 FIELDS = ("d", "t", "v", "th", "br", "st", "g", "sf", "sr", "wr", "wf", "yr", "x", "z", "tf", "tr",
           "y", "gl", "gg", "gv", "sm", "lf", "lr", "fh", "rh",  # 높이(m), 가속도 센서(g), 직선 모드, 앞뒤 바퀴 하중(N), 앞뒤 차고(mm)
           "dirt")                                             # 바퀴가 하나라도 풀이나 자갈을 밟고 있는지
+HEAVY = 15                                                  # 연습에서 이보다(kg) 많이 싣고 나가면 레이스처럼 길게 달리는 것으로 본다. 게임이 처음에 싣는 10kg은 보통의 시험 주행이다(여섯 랩에서 열 랩). 전체의 25%인 레이스에는 17~19kg이 든다
 
 
 class Lap:
@@ -25,7 +26,7 @@ class Lap:
         self.s1 = self.s2 = 0
         self.t_last = 0
         self.wear0 = self.wear1 = None
-        self.fuel0 = self.fuel1 = None
+        self.fuel0 = self.fuel1 = self.load = None      # 랩을 시작할 때, 마지막으로 온 값, 차고에서 싣고 나온 것(Session.load)
         self.setup = None
         self.mixed = False            # 랩 중간에 셋업이 바뀜
         self.tyre = self.actual = self.age = None
@@ -58,9 +59,12 @@ class Session:
         self.info = {}
         self.team = None
         self.tt_equal = None
-        self.setup = None
+        self.setup = self.odd = None    # odd: 달리는 중에 온 다른 셋업과 처음 온 때
         self.setup_new = False
         self.stat = {}
+        self.load = self.tank = None    # 차고에서 싣고 나온 기름(kg)과 방금 온 값. 다시 나갈 때까지 load는 그대로다
+        self.home = False               # 차고에 있는지
+        self.park = self.next = None    # 차고에 들어왔을 때의 기름과, 차고에서 바꿔 놓은 기름(다음에 싣고 나갈 양. 바꾸지 않았으면 None)
         self.wear = None
         self.wing, self.hurt = 0, None
         self.open = False             # 액티브 윙이 직선 모드인지
@@ -77,6 +81,11 @@ class Session:
         if self.info.get("stype") == 18 and self.tt_equal is not None:
             return bool(self.tt_equal)
         return bool(self.info.get("equal"))
+
+    @property
+    def purpose(self):
+        f = self.load if self.next is None else self.next
+        return purpose(self.info, self.stat.get("fuel") if f is None else f)
 
 
 class Recorder:
@@ -140,6 +149,13 @@ class Recorder:
             v = P.setup(d, me)
             if v["FS"] == 0 and v["RS"] == 0:      # 아직 값이 안 온 빈 셋업
                 return
+            # 달리는 중에 바꿀 수 있는 것은 디프와 브레이크 밸런스뿐이다. 랩을 다시 시작한 뒤 5초쯤은 게임이 다른 셋업을 보내므로, 달리는 중에 온 다른 값은 7초 넘게 이어질 때만 받는다
+            if s.setup and self.live.get("status") == 1 and not self.live.get("pit") and (self.live.get("cur") == 0 or s.odd) and any(v[k] != s.setup[k] for k in KEYS if k not in ("on", "BB")):
+                if not s.odd or any(v[k] != s.odd[0][k] for k in KEYS):
+                    s.odd = v, h.t
+                if h.t - s.odd[1] < 7:
+                    return
+            s.odd = None
             if s.setup is None or any(v[k] != s.setup[k] for k in KEYS):
                 s.setup = v
                 if s.lap:
@@ -174,20 +190,31 @@ class Recorder:
             elif L["cur"] > 5000:
                 s.wait = None
         if s.lap is None or L["num"] != s.lap.num:
-            old = s.lap
+            old, fin = s.lap, False
             if old and L["num"] == old.num + 1 and old.s["d"]:
                 self._end(s, old)
-                if L["last"] and L["last"] != s.prev_last:
-                    self._done(s, old, L["last"])
-                    s.wait = None
-                else:
-                    s.wait = (old, s.prev_last, time.monotonic())
+                fin = bool(L["last"] and L["last"] != s.prev_last)
+                s.wait = None if fin else (old, s.prev_last, time.monotonic())
             else:
                 self._quit(s)
             s.lap = self._begin(s, L["num"])
-        lap = s.lap
+            if fin:                                     # 새 랩을 먼저 열어 둔다: 저장하다가 오류가 나도 같은 랩을 신호마다 되풀이하지 않고 다음 랩을 받는다
+                s.prev_last = L["last"]
+                self._done(s, old, L["last"])
+        lap, st = s.lap, s.stat
         if L["last"]:
             s.prev_last = L["last"]
+        if st:
+            f = st["fuel"]
+            if L["status"] and (s.load is None or s.home or f > s.load or s.tank - f > 3):      # 뒤의 둘: 차고에 있던 신호를 놓쳤다. 되감기로는 싣고 나온 것보다 늘지 않고, 한꺼번에 3kg이 줄지도 않는다
+                s.load = f
+            if L["status"]:
+                s.next = None
+            elif not s.home:
+                s.park = f
+            elif s.next is not None or abs(f - s.park) > .3:
+                s.next = f
+            s.home, s.tank = L["status"] == 0, f
         # 퀄리에서는 아웃랩과 플라잉 랩의 번호가 같다(아웃랩 동안 랩타임은 0). 기록이 다시 0부터 시작하면 새 랩으로 본다.
         d = lap.s["d"]
         if d and (L["cur"] == 0 or L["ld"] < 0 or (L["cur"] < 1500 and L["ld"] < 150 and d[-1] > 1000)):
@@ -211,10 +238,9 @@ class Recorder:
             return
         if lap.wear0 is None and s.wear:
             lap.wear0 = s.wear
-        st = s.stat
         if st:
             if lap.fuel0 is None:
-                lap.fuel0 = st["fuel"]
+                lap.fuel0, lap.load = st["fuel"], s.load
             lap.fuel1 = st["fuel"]
             if lap.tyre is None:
                 lap.tyre, lap.actual, lap.age = st["tyre"], st["actual"], st["age"]
@@ -285,13 +311,7 @@ def cond(s, lap):
     return {k: v for k, v in out.items() if v is not None}
 
 
-def purpose(info, fuel_laps, forced="auto"):
-    """이 주행이 퀄리용인지 레이스용인지. 연습은 남은 기름으로 짐작한다."""
+def purpose(info, load):
+    """이 주행이 퀄리용인지 레이스용인지. 연습은 차고에서 싣고 나온 기름(load, kg)으로 정한다: 달리는 동안 바뀌지 않는다"""
     t = info.get("stype", 0)
-    if forced in ("quali", "race"):
-        return forced
-    if t in QUALI:
-        return "quali"
-    if t in RACE:
-        return "race"
-    return "race" if (fuel_laps or 0) > 5 else "quali"
+    return "race" if t in RACE or t not in QUALI and (load or 0) > HEAVY else "quali"

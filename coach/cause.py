@@ -2,6 +2,7 @@
 
 운전: 셋업이 같은데 랩마다 시간이 다르고, 빨랐던 통과와 조작이나 속도가 다르다.
 셋업: 랩이 바뀌어도 거의 매번 똑같이 밀리거나 흐른다. 셋업이 같으면 차가 같으므로, 같은 셋업 안의 차이는 셋업으로 설명할 수 없다."""
+import math
 from math import comb
 
 from . import analyze as A
@@ -9,6 +10,8 @@ from . import analyze as A
 MIN = 3             # 같은 셋업으로 이만큼 달려야 나눈다
 HIT = .25           # 한 랩의 한 코너에서 문제가 있었다고 보는 정도(0 괜찮음 ~ 1 나쁨)
 LOSS = (.05, .006)  # 운전으로 보는 시간 차이: 0.05초, 긴 구간은 구간 시간의 0.6% 이상
+LONG = 250          # 정점 뒤로 이만큼(m) 넘게 이어지는 구간은 탈출을 버린 손해까지 이 구간의 시간에 들어 있다
+SLOWER = 6          # 빠른 통과가 브레이크를 밟을 때 이만큼(km/h) 느리면, 늦게 약하게 밟은 것은 스로틀을 먼저 뗀 결과다
 FIELD = (("in_rear", "rs_in"), ("in_us", "us_in"), ("mid_us_", "us_mid"), ("out_", "rs_out"), ("spin", "spin"), ("lockF", "lockF"), ("lockR", "lockR"))
 WHAT = dict(rs_in="진입 때 뒤가 흐름", us_in="진입 때 앞이 밀림", us_mid="앞이 밀림", rs_out="탈출 때 뒤가 흐름", spin="탈출 때 휠스핀", lockF="앞바퀴 잠김", lockR="뒷바퀴 잠김")
 
@@ -23,7 +26,10 @@ def lost(a, b, x):
             out.append((slow if z > 0 else fast).format(abs(round(v))))
     neg = lambda v: None if v is None else -v
     sub = lambda k: None if a.get(k) is None or b.get(k) is None else a[k] - b[k]
-    add(x["dbrake"], 15, "브레이크를 {}m 일찍 밟음", "브레이크를 {}m 늦게 밟음")          # 신호가 1초에 10번이면 10m 안쪽은 구별되지 않는다
+    if sub("bv") is not None and sub("bv") * z >= SLOWER and (x["dbrake"] or 0) * z > 0:      # 빠른 쪽이 더 느리게 들어왔다. "브레이크를 일찍 밟음"만 적으면, 빠른 채로 들어가 늦게 밟게 된다
+        add(neg(sub("lf")), 15, "스로틀을 {}m 늦게 뗌", "스로틀을 {}m 일찍 뗌")
+    else:
+        add(x["dbrake"], 15, "브레이크를 {}m 일찍 밟음", "브레이크를 {}m 늦게 밟음")          # 신호가 1초에 10번이면 10m 안쪽은 구별되지 않는다
     if x["dbrake"] is None and bool(x["brake"]) != bool(x["brake2"]):           # 한쪽만 밟았다. 밟은 쪽이 느릴 때만 이유가 된다
         if bool(x["brake"]) == (z > 0):
             out.append("브레이크를 밟음(비교할 랩은 안 밟음)" if z > 0 else "브레이크를 안 밟음")
@@ -60,10 +66,15 @@ def fade(rows, y):
     return max(0.0, min(.2, A.median([(y(b) - y(a)) / n for a, b, n in v]), A.median(S))) if S else 0.0
 
 
-def best_pass(L, i, t):
+def enough(L, i, c=None):
+    """탈출 속도를 버린 통과가 아니라고 볼 가장 낮은 탈출 속도. c: 코너 지도의 이 코너. 뒤의 직선이 LONG 넘게 이 구간에 들어 있으면 가리지 않는다(이어진 코너까지 한 묶음이면 q가 마지막 코너의 정점이다)"""
+    return -math.inf if c and c["b"] - c.get("q", c["p"]) >= LONG else A.median([r["corners"][i]["vex"] for r in L]) - 5
+
+
+def best_pass(L, i, t, c=None):
     """이 코너를 가장 빨리 지난 랩. 탈출 속도를 버리고 이 구간만 빨랐던 통과는 뺀다(다음 구간에서 되갚는 시간이라서)."""
-    v = A.median([r["corners"][i]["vex"] for r in L])
-    return min((r for r in L if r["corners"][i]["vex"] >= v - 5), key=lambda r: t(r, i))
+    v = enough(L, i, c)
+    return min((r for r in L if r["corners"][i]["vex"] >= v), key=lambda r: t(r, i))
 
 
 def middle(L, i):
@@ -77,15 +88,15 @@ def middle(L, i):
     return out
 
 
-def behind(rows, i, t):
+def behind(rows, i, t, c=None):
     """이 코너에서 보통 랩의 시간과 가장 빨랐던 통과. 랩이 모자라면 None"""
     L = [r for r in rows if i < len(r["corners"]) and r["corners"][i]]
-    return (L, A.median([t(r, i) for r in L]), best_pass(L, i, t)) if len(L) >= MIN else None
+    return (L, A.median([t(r, i) for r in L]), best_pass(L, i, t, c)) if len(L) >= MIN else None
 
 
-def driving(rows, i, t):
+def driving(rows, i, t, c=None):
     """보통 랩이 가장 빨랐던 통과보다 잃는 시간과 그 이유. 뚜렷하지 않으면 None"""
-    x = behind(rows, i, t)
+    x = behind(rows, i, t, c)
     if not x:
         return None
     L, m, b = x
@@ -111,7 +122,7 @@ def setup(rows, rest, i, cls, lev, w, like=None):
         if not n or n + m < MIN or x * 2 < n:
             continue
         only = len(p) >= MIN and m >= MIN and z * 2 >= len(p) and y <= .2 * m
-        if n >= MIN and x * 3 >= n * 2 or (x + y) * 3 >= (n + m) * 2 or only:
+        if n >= MIN and x * 3 >= n * 2 or (z + y) * 3 >= (len(p) + m) * 2 or only:      # 다른 셋업의 랩과 함께 셀 때는, 양쪽 다 견줄 수 있는 랩만 센다
             s = min(1.6, A.median(a))
             out.append(dict(k=k, f=f, name=WHAT[f], hit=x, of=n, sev=round(s, 2), only=only, also=m >= MIN and y * 2 >= m, w=w.get(k, 0) * s))
     out.sort(key=lambda x: -x["w"])
@@ -126,7 +137,7 @@ def ideal(rows, cmap, t, m=None):
         if len(L) < max(MIN, m or 0):
             return None
         if m is None:
-            tot += t(best_pass(L, i, t), i)
+            tot += t(best_pass(L, i, t, cmap[i]), i)
         else:
             v, n = sorted(t(r, i) for r in L), len(L)
             tot += sum(x * comb(n - 1 - j, m - 1) for j, x in enumerate(v)) / comb(n, m)
@@ -140,7 +151,7 @@ def split(rows, rest, cmap, lev, w, t, raw=None, like=None):
     S, D, C = [], [], []
     for i, c in enumerate(cmap):
         o = dict(n=c["n"], cn=A.CLASS_NAME[c["c"]])
-        s, d, x = setup(rows, rest, i, c["c"], lev, w, like), driving(rows, i, t), behind(rows, i, t)
+        s, d, x = setup(rows, rest, i, c["c"], lev, w, like), driving(rows, i, t, c), behind(rows, i, t, c)
         C.append(dict(o, setup=[{k: y[k] for k in ("f", "name", "hit", "of", "only", "also")} for y in s], drive=d, lose=round(max(0.0, x[1] - t(x[2], i)), 3) if x else None))
         if s:
             S.append(dict(o, **s[0], keys=[x["k"] for x in s]))

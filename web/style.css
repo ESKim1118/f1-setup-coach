@@ -257,7 +257,7 @@ code{font-family:Consolas,monospace;font-size:.9em;overflow-wrap:anywhere}
 .trip text{font-size:11px;fill:var(--soft);font-family:inherit;font-variant-numeric:tabular-nums;pointer-events:none}
 .trip .sn{font-size:12.5px;font-weight:600;fill:var(--text)}.trip .topt{font-weight:700;fill:var(--text)}
 .trip .tm{paint-order:stroke;stroke:var(--card);stroke-width:3px;stroke-linejoin:round}.trip .jn[aria-pressed=true] .tm{stroke:var(--wash)}
-.trip .je{stroke:var(--line2);stroke-width:1.5}.trip .wk{fill:none;stroke:var(--soft);stroke-width:1.5}
+.trip .je{stroke:var(--line2);stroke-width:1.5}
 .trip .jn{cursor:pointer;outline:0}.trip .hit{fill:transparent}.trip .jn[aria-pressed=true] .hit{fill:var(--wash)}.trip .jn:focus-visible .hit{stroke:var(--accent);stroke-width:2}
 .trip .k0{color:var(--faint)}.trip .kg{color:var(--good)}.trip .kb{color:var(--crit)}
 .trip .jd{fill:currentColor}.trip .jo{fill:var(--card);stroke:currentColor;stroke-width:2}.trip .jn[aria-pressed=true] .jo{fill:var(--wash)}.trip .cur{fill:none;stroke:var(--text);stroke-width:1.5}

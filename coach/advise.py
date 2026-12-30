@@ -42,6 +42,7 @@ STABLE = {"out_slow", "out_mid", "out_fast", "in_rear", "spin", "lockR"}
 # 프론트 윙은 웬만하면 건드리지 않는다: 요즘 셋업은 거의 모두 프론트 윙을 끝(50)까지 올려 쓴다. 내리는 추천은 하지 않고, 올리는 추천은 그대로다.
 # 고른 문제를 줄일 것이 달리 없는데 내리면 나아질 수 있으면 그렇다고만 알린다. 내릴지는 운전자가 정한다
 FWKEEP = "프론트 윙을 내리면 나아질 수 있지만, 프론트 윙은 웬만하면 내리지 않습니다."
+NOBRK = "브레이크를 끝까지 밟은 곳이 적어서 제동 거리를 재지 못했습니다. 셋업으로 얼마나 줄어드는지 계산할 수 없습니다."
 FRONT = {"in_us", "mid_us_slow", "mid_us_mid", "mid_us_fast"}
 SPEEDY = {"in_us", "mid_us_slow", "mid_us_mid", "mid_us_fast", "lap"}
 # 추천 하나에서 한 항목을 바꾸는 폭(칸). 윙은 세 칸까지: 점수는 폭에 비례해서, 넓게 두면 직선을 잃으면서도 윙만 크게 옮기라고 하게 된다. 조금씩 바꿔 가며 다른 항목과 나눠 고친다
@@ -71,16 +72,22 @@ ALIKE = .03                                                 # 고른 문제를 �
 STEAD = 1 / 3, .5                                          # 뒤 윙을 세우는 대신, 잃는 랩타임이 없는 다른 항목이 고른 문제를 윙의 이만큼은 줄이면 그것부터 한다(아직 안 옮긴 항목, 한 번 옮긴 항목)
 NEED = .03, .06, .04                                        # 처음 고르는 것(앞이 안 돌고 뒤에 여유가 있을 때, 보통)과, 이어서 고르는 것이 넘어야 할 점수
 WORSE, CLEAR = .3, .7                                       # 바꾼 뒤의 판정: 이만큼 나빠지고 이만큼 확실해야 나빠졌다고, 이만큼 확실해야 좋아졌다고 한다
+SHOWN = .75                                                 # 좋아졌다고 하려면 잰 랩타임도 그 오차의 이만큼은 빨라졌어야 한다. 추천은 언제나 계산으로 나아지는 쪽이라, 계산만 보면 그대로인 것도 좋아짐이 된다
 COST = dict(FRH=.09, RRH=.09, BB=.03, FS=.03, on=.03)      # 차고는 바닥이 닿을 수 있어 마지막에
 # 저울(-1 안정 ~ +1 속도)과 랩타임. 계산상 느려지는 변경은 권하지 않는다. 하나만 예외다:
 # 뒤가 불안한 문제를 줄이는 변경은 내가 고른 셋업(home)보다 모두 합쳐 이만큼(초)까지 내준다: 추천을 여러 번 따라가도 더 쌓이지 않는다. 잰 값이 "나쁨"에 이르렀거나 직접 고른 문제면 다, 덜 심하면 그만큼 적게.
 # 가운데 MID, 안정 끝 GIVE, 속도 쪽으로 NONE만큼 가면 0. EPS: 화면에 안 보이는(0.01초 안 되는) 크기라 느려진 것으로 보지 않는다
 # NEAR: 내줄 수 있는 양에 더해도 화면(0.01초 자리)에는 같은 값으로 보이는 크기. 여러 항목을 한꺼번에 다시 계산하면 이만큼은 달라질 수 있다
 GIVE, MID, NONE, EPS, NEAR = .1, .03, .5, .005, .004
-# 두 셋업의 랩타임 견주기. SIT(초)보다 오래 쉬면 다른 자리에서 달린 것으로 본다. LATE(초)보다 오래 지나면 같은 셋업도 DAYS(초)쯤 다르게 나온다
+# 두 셋업의 랩타임 견주기. SIT(초)보다 오래 쉬면 다른 자리에서 달린 것으로 본다
+# 같은 셋업도 멈췄다 달리면 STOP(초)쯤, 다른 자리에서는 DAY(초)쯤, LATE(초)보다 오래 지나면 DAYS(초)쯤 다르게 나온다
 # 레이스는 앞차와 타이어 아끼기 때문에 랩을 더 달려도 RACE(초)쯤 다르게 나온다(스틴트 40개의 앞뒤 반쪽)
 # 타이어가 닳는 빠르기는 그날그날 달라서, 견주는 랩들의 타이어 나이가 한 랩 다를 때마다 WORN(초)씩 덜 확실하다
-SIT, LATE, DAYS, RACE, WORN = 5400, 3 * 86400, .75, .45, .06
+LOST = 2.5                                                  # 재 본 랩타임이 그 오차의 이만큼 넘게 느리면 계산과 상관없이 나빠진 것이다. 똑같이 빠른 두 셋업이 이렇게 나올 일은, 실수 없이 고르게 달리면 백에 한 번이 안 되고, 열 랩에 한 번 실수하면 백에 한두 번(두 랩만 견주면 두세 번), 많이 들쭉날쭉하면(0.45초) 백에 네댓 번(두 랩씩이면 일곱 번)이다
+SIT, STOP, DAY, LATE, DAYS, RACE, WORN = 5400, .1, .3, 3 * 86400, .75, .45, .06
+# LAP: 한 랩의 들쭉날쭉함(초, 표준편차)의 처음 값. 세 랩씩의 평균끼리는 NOISE["lap"](0.22초)이 된다. 사람마다 0.08초에서 0.5초까지 달라서 내 랩으로 고쳐 간다(sway). OWN: 처음 값을 몇 랩 본 것으로 칠지
+# FEW: 바꾸기 앞뒤에서 견줄 가장 많은 랩 수. SLIPUP: 가운데 랩보다 들쭉날쭉함의 이만큼 배 넘게 느리면 실수한 랩이다. SOLO: 한 쪽이 한 랩뿐이면 그 랩이 실수였는지 알 수 없어서, 들쭉날쭉함을 이만큼 배로 본다
+LAP, OWN, FEW, SLIPUP, SOLO = NOISE["lap"] / (2 / 3) ** .5, 4, 5, 5, 1.1
 
 
 def drain(d):
@@ -279,9 +286,27 @@ class Advisor:
         d, s = self.exits(E, m, x, d, s)
         return self.worth(m, {**a, **{q: m[q] + d[q] for q in SPIN if q in d}}, d, s, weights(purpose, bias))[0]
 
+    def value(self, car, purpose, bias, m, x, E=None, done=None, felt=()):
+        """m에서 x칸을 한꺼번에 바꾸는 카드의 (점수, 그 오차, 바꾼 뒤의 수치). 두 카드를 견줄 때 쓴다"""
+        felt = set(felt) & set(m)
+        w, m = weights(purpose, bias, 0.0, felt), capped(m, self.lev, E)
+        a, d, s = self.after(self.model.car(car), m, x, E, done or [0.0] * N)
+        if E:
+            d, s = self.exits(E, m, x, d, s)
+            a.update({q: m[q] + d[q] for q in SPIN if q in d})
+            g, e = self.worth(m, a, d, s, w, felt)
+        else:
+            g, e = -w["lap"] * d["lap"] / .12, w["lap"] * s["lap"] / .12
+        for q in d:                                    # 계산하지 않는 수치(잠김, 마모, 계산이 없는 차는 모두)는 심한 정도로 센다. 계산하는 차에서는 고른 문제만
+            if q in w and q != "lap" and not (E and q in SCALE and (q in E.at or q in CHOSEN)) and (not E or q in felt):
+                y = severity(q, m[q], self.lev, m) - severity(q, a[q], self.lev, a)
+                g += w[q] * y * (.3 if felt and q not in felt and y > 0 else 1)
+                e = math.hypot(e, w[q] * s[q] / (self.lev[q][1] - self.lev[q][0] if q in self.lev else .4 * (m.get("wearR" if q == "wearF" else "wearF") or 1.0)))
+        return g, e, a
+
     def pick(self, car, purpose, setup, m, bias=0.0, gap=0.0, slack=0.0, anchor=None, keys=None, skip=(), count=2,
              race_m=None, tried=None, envelope=None, felt=(), E=None, done=None, race_E=None, left=None, spent=None, ban=(), room=None, cont=None, home=None,
-             start=None, fresh=(), kept=None, turn=None):
+             start=None, fresh=(), kept=None, turn=None, only=None):
         """바꿀 항목을 하나씩 고른다. 돌려주는 값: [(항목, 칸, 점수 이득, 변화, 오차, 더 나아질 확률)]
 
         E: 이 셋업에서 계산한 변화, done: E를 계산한 셋업과 지금 셋업의 차이(칸). race_E: 레이스 주행의 것
@@ -294,6 +319,7 @@ class Advisor:
         kept: 이어받은 앞 셋업들에서 고른 문제와, 다시 이만큼까지는 커져도 되는 양(None이면 따지지 않는다). 이것을 다시 키우거나 추천으로 옮긴 값을 되돌리는 변경은 권하지 않는다.
               지금 고른 문제를 줄이는 변경이면 다른 것으로는 그 절반도 못 줄일 때만 권하고, 그때 다시 커지는 문제가 self.again에 남는다
         turn: 고른 문제 가운데 지난 추천이 손대지 못한 것. 이것부터 고친다
+        only: 이미 권한 변경 [(항목, 칸)]. 주면 이것만 차례로 지금 수치로 다시 고른다. 권하면 안 되는 까닭(범위, 뺀 항목, 바꿨더니 나빴던 쪽, 느려짐)이 생기지 않았으면 이득이 문턱에 조금 못 미쳐도 고른다
         start: 이 카드를 고르기 전의 셋업(없으면 setup). fresh: 고른 문제 가운데 이어받은 앞 셋업들에서는 고르지 않았던 것. 계산이 없는 차에서 같은 항목을 되풀이해 옮기지 않게 하는 데 쓴다
         프론트 윙을 내리는 변경은 고르지 않는다. 남은 고른 문제를 줄일 것이 달리 없을 때 그것만 한 번 보고, 문턱을 모두 넘으면(전에는 권했을 것이면) 그것이 줄이는 고른 문제가 self.fwkept에 남는다.
         문턱을 못 넘은 프론트 윙 내리기는 다른 항목이 남긴 것이 없을 때만 self.second·self.costly에 남는다(화면은 왜 못 권하는지만 적고 그 변경은 적지 않는다)
@@ -461,45 +487,45 @@ class Advisor:
         self.held = set()                              # 권할 만하지만 지난번에 더 나빴던 쪽이라 뺀 항목
         self.fwkept = set()                            # 프론트 윙을 내리면 나아지고 전에는 권했을 것이지만 권하지 않은 고른 문제
         last, peak = None, {}                          # last: 남은 문제를 줄일 것이 달리 없어서 프론트 윙 내리기만 보는 중(고르지는 않는다). 보고 나면 "more" 나머지에서 고르고, "stop" 멈춘다
-        while len(out) < count:
+        while len(out) < (len(only) if only else count):
             base = self.score(rm, wr) * .6 if wr else 0
             tops = ([], []), ([], [])                  # 항목마다 가장 나은 변경과, 잃는 랩타임이 없는 것 가운데 가장 나은 변경. 앞의 짝은 앞 셋업에서 고른 문제를 건드리지 않는 것, 뒤의 짝은 다시 키우거나 추천으로 옮긴 값을 되돌리는 것
             used = {k for k, *_ in out}
             if not last:                               # 다시 볼 때는 수치가 그대로라 계산해 둔 것을 쓴다
                 seen.clear()
-                peak = {q: most(q, used) for q in todo} if E else {}
+                peak = {q: most(q, used) for q in todo} if E and not only else {}
             much = {q: max(y, most(q, used, True) if last else 0.0) * (.5 if q in CHOSEN else .2 if calc(q) else .3) for q, y in peak.items()}
             mark, ok = (self.second, self.costly, set(self.held)), set()      # mark: 다시 보기 전에 다른 항목이 남긴 것. ok: 다시 본 프론트 윙 내리기가 문턱을 모두 넘었으면 그것이 줄이는 고른 문제
-            for k in keys:
-                if k in used or (out and GROUP[k] == GROUP[out[0][0]] and GROUP[k] != "arb"):
+            for k in [k for k in keys if k == only[len(out)][0]] if only else keys:
+                if k in used or (out and GROUP[k] == GROUP[out[0][0]] and GROUP[k] != "arb" and not only):
                     continue
                 (lo, hi), row = LIMIT[k], []
-                for n in MOVES[k]:
+                for n in [only[len(out)][1]] if only else MOVES[k]:
                     if (k == "FW" and n < 0) != bool(last):      # 프론트 윙을 내리는 것은 고르지 않는다. 다시 볼 때는 그것만 본다
                         continue
                     v = cur[k] + n * STEP[k]
                     if not lo <= v <= hi or shut(k, n) or beyond(k, n) or (E and k == "FRH" and n < 0 and not E.sure):      # 차고를 잰 적이 없으면 앞을 더 낮추라고 하지 않는다
                         continue
                     a, d, s, d0, s0 = look(k, n)
-                    if todo and not any(helps(q, k, n, a, d, s) and cut(q, a) >= (0 if high and k == "RW" else much.get(q, 0)) for q in todo):
+                    if todo and not only and not any(helps(q, k, n, a, d, s) and cut(q, a) >= (0 if high and k == "RW" else much.get(q, 0)) for q in todo):
                         continue                       # 고른 문제를 거의 못 고치면서 다른 이득으로 올라온 것도 뺀다
-                    if any(q in felt and wrong(q, k, n, d, s) for q in CHOSEN) and not any(helps(q, k, n, a, d, s) for q in felt):
+                    if not only and any(q in felt and wrong(q, k, n, d, s) for q in CHOSEN) and not any(helps(q, k, n, a, d, s) for q in felt):
                         continue                       # 최고 속도를 원하는데 윙을 더 세우는 식의 거꾸로 된 변경은 확실히 배웠을 때만
-                    if felt and not todo and any(undo(q, k, n, a, d, s) for q in felt) and not any(helps(q, k, n, a, d, s) for q in felt):
+                    if not only and felt and not todo and any(undo(q, k, n, a, d, s) for q in felt) and not any(helps(q, k, n, a, d, s) for q in felt):
                         continue                       # 덤으로 고르는 것이 고른 문제를 되돌리면 안 된다
-                    if not E and felt & FRONT and not todo and any(d.get(q, 0.0) > SMALL[q] for q in FRONT):
+                    if not E and not only and felt & FRONT and not todo and any(d.get(q, 0.0) > SMALL[q] for q in FRONT):
                         continue                       # 앞이 안 돈다고 했으면 다른 코너에서라도 앞을 더 둔하게 하는 것은 덤으로 고르지 않는다(계산이 없는 차)
-                    if not E and not last and start[k] != home[k] and not stray(k, n) and not owed(k, n, a, d, s) \
+                    if not E and not only and not last and start[k] != home[k] and not stray(k, n) and not owed(k, n, a, d, s) \
                             and any(spoils(q, k, n, a, d, s) or (start[k] - home[k]) * n < 0 and back(q, k, n, d, s) for q in felt):
                         continue                       # 계산이 없는 차: 추천으로 이미 옮긴 항목을, 함께 고른 다른 문제를 키우면서 다시 옮기지 않는다(되돌리는 쪽은 조금만 키워도). 그러면 카드마다 올렸다 내렸다 한다
-                    if not E and not last and k == "RT" and n > 0 and any(d[q] > -2 * s[q] for q in loose):
+                    if not E and not only and not last and k == "RT" and n > 0 and any(d[q] > -2 * s[q] for q in loose):
                         continue                       # 계산이 없는 차: 뒤가 불안하다고 했으면 직선 속도 때문에 리어 타이어 압력을 올리지 않는다(올리면 덜 미끄러진다는 근거가 뚜렷하면 다르다). 시속 0.1km쯤 얻고, 어느 코너에서나 뒤가 더 미끄러진다
-                    if not E and k == "FW" and n > 0 and any(total(q, k, n) > SMALL[q] for q in loose):
+                    if not E and not only and k == "FW" and n > 0 and any(total(q, k, n) > SMALL[q] for q in loose):
                         continue                       # 계산이 없는 차: 뒤가 불안하다고 했으면, 이 카드 전체로 그 문제가 눈에 띄게 커지는데 프론트 윙을 올리지는 않는다(1.5.0은 그때 프론트 윙을 내렸다)
                     if soft and todo and (d["lap"] > s["lap"] or any(d.get(q, 0.0) > SMALL[q] for q in WHERE) or any(d.get(q, 0.0) > SMALL[q] + 1e-9 if q in CHOSEN else spoils(q, k, n, a, d, s) for q in felt)
                                           or kept is not None and (undone(k, n) or hurt(k, n, a, d)) and not owed(k, n, a, d, s)):
                         continue                       # 조금만 돕는 항목은 값이 들지 않을 때만 권한다: 랩타임을 잃거나, 어느 미끄럼을 눈에 띄게 키우거나, 함께 고른 문제를 키우거나(최고 속도와 제동은 눈에 띌 때만), 앞서 고친 것을 되돌리면 뺀다
-                    sore, cure = hurt(k, n, a, d), any(helps(q, k, n, a, d, s) for q in felt)
+                    sore, cure = hurt(k, n, a, d), any(d.get(q, 0.0) < 0 if only else helps(q, k, n, a, d, s) for q in felt)
                     if kept is not None and not cure and (undone(k, n) or sore and d["lap"] + (0 if E else s["lap"]) > -WORTH):
                         continue
                     slow = over(k, n, a, d, s)         # 계산상 랩타임을 잃는 변경은 권하지 않는다(아래에서 뺀다)
@@ -535,7 +561,9 @@ class Advisor:
                         p = chance(g0 + gf, e0)
                         if todo and not out and (not self.second or p > self.second[4]):
                             self.second = (k, n, d0, s0, p)
-                        if any(helps(q, k, n, a, d, s) for q in felt):
+                        if only:
+                            pass                       # 권한 것을 계속 권할지는 카드 전체의 점수로 정한다(Engine.advice)
+                        elif any(helps(q, k, n, a, d, s) for q in felt):
                             if p < (.5 if free(d) else .55) and not (high and k == "RW"):      # 고른 문제를 줄이는 것은 절반보다 조금만 나아도 해 볼 만하다
                                 continue
                         elif g0 < LEAST or p < SURE:   # 덤으로 고르는 것은 느낌을 안 골랐을 때만큼 확실해야 한다
@@ -601,10 +629,12 @@ class Advisor:
                     break
                 todo, last, soft = set(), None, set()  # 전처럼 나머지에서 고른다
                 continue
+            if only and not (tops[0][0] or tops[1][0]):      # 이제는 권하면 안 되는 변경이다
+                break
             if not (tops[0][0] or tops[1][0]) and todo and out:      # 남은 문제를 풀 항목이 없으면 나머지에서 고른다. 그 전에 프론트 윙 내리기를 본다
                 last = "more"
                 continue
-            least = .03 if soft and todo else -.3 if todo else need if not out and cont is None else max(NEED[2], .3 * (out[0][2] if out else cont)) if not felt else .03
+            least = -math.inf if only else .03 if soft and todo else -.3 if todo else need if not out and cont is None else max(NEED[2], .3 * (out[0][2] if out else cont)) if not felt else .03
             best, most_ = [], []
             for L_, F_ in tops:
                 c = max((x for x in L_ if x[1][2] >= least), key=lambda x: x[0], default=(0, None))[1]
@@ -742,32 +772,65 @@ class Advisor:
         return out
 
 
-def lapdiff(a, b):
-    """셋업 a → b의 (랩타임 차이, 그 오차). 초. 견줄 랩이 없거나 타이어나 용도가 다르면 (None, None)
+def steady(L_, s):
+    """랩들 [(때, 초, ...)]에서 실수한 랩을 뺀 것: 가운데 랩(두 랩이면 빠른 랩)보다 SLIPUP * s 넘게 느린 것. s: 한 랩의 들쭉날쭉함(sway)
 
-    같은 셋업이라도 그날 달릴수록 빨라지고 날마다 다르다. 그래서 a에서 b로(b에서 a로) 바꾼 곳마다 바로 앞 세 랩과 바로 뒤 세 랩을 견주고, 그 평균을 낸다.
+    가장 빠른 랩에서 재면 들쭉날쭉한 셋업은 가장 빠른 한 랩만 남아서, 느려졌는데도 빨라 보인다"""
+    top = sorted(r[1] for r in L_)[(len(L_) - 1) // 2] + SLIPUP * s
+    return [r for r in L_ if r[1] <= top]
+
+
+def sway(sets):
+    """셋업을 안 바꿔도 이 운전자의 랩이 얼마나 들쭉날쭉한지: 한 랩의 표준편차(초). sets: 셋업마다 [(때, 초, 타이어 나이)]
+
+    이어서 달린 랩(FEW랩씩)이 그 평균에서 벗어난 정도만 모으므로 셋업의 차이는 섞이지 않는다. 처음 값(LAP)을 OWN랩만큼 본 것으로 치고 시작한다"""
+    S, n, run = OWN * LAP ** 2, OWN, []
+    for r in [*sorted((*r, i) for i, L_ in enumerate(sets) for r in L_), None]:
+        if run and (r is None or r[-1] != run[-1][-1] or r[0] - run[-1][0] > SIT or len(run) == FEW):
+            v = [x[1] for x in steady(run, LAP)]
+            S, n, run = S + sum((x - sum(v) / len(v)) ** 2 for x in v), n + len(v) - 1, []
+        run.append(r)
+    return (S / n) ** .5
+
+
+def lapdiff(a, b, s=None):
+    """셋업 a → b의 (랩타임 차이, 그 오차)"""
+    return beside(a, b, s)[:2]
+
+
+def beside(a, b, s=None):
+    """셋업 a → b의 (랩타임 차이, 그 오차, 두 셋업에서 정말 견준 랩 수). 초. 견줄 랩이 없거나 타이어나 용도가 다르면 (None, None, (0, 0)). s: 이 운전자의 한 랩의 들쭉날쭉함(sway)
+
+    같은 셋업이라도 그날 달릴수록 빨라지고 날마다 다르다. 그래서 a에서 b로(b에서 a로) 바꾼 곳마다 바로 앞 세 랩과 바로 뒤 세 랩(두 쪽 다 더 달렸으면 같은 수로 FEW랩까지)의 평균을 견주고, 바꾼 곳이 여럿이면 랩이 많은 곳을 더 무겁게 친다.
+    뚜렷한 실수(steady)만 뺀다. 빠른 랩만 골라 견주면 랩이 많거나 들쭉날쭉한 쪽이 빨라 보인다.
     한자리에서 바꾼 적이 없으면 가장 가까운 두 날을 견준다. 레이스는 스틴트가 길어서 기름과 타이어 몫을 뺀 전체의 가운데 값끼리 견준다.
     트랙션 컨트롤을 켜거나 끈 두 셋업도 견주지 않는다."""
     if not a.get("laps") or not b.get("laps") or a["tyre"] != b["tyre"] or a["purpose"] != b["purpose"] or a.get("tc", 0) != b.get("tc", 0):
-        return None, None
-    runs, D, used = [], [], (set(), set())
+        return None, None, (0, 0)
+    s, runs, T, part, d, age = s or LAP, [], [], {}, 0.0, 0.0
     for r in sorted([(*r, 0) for r in a["laps"]] + [(*r, 1) for r in b["laps"]]):
         if not runs or runs[-1][-1][-1] != r[-1] or r[0] - runs[-1][-1][0] > SIT:
             runs.append([])
         runs[-1].append(r)
-    turns = [(q[0][0] - p[-1][0], p[-3:], q[:3]) for p, q in zip(runs, runs[1:]) if p[0][-1] != q[0][-1]]
+    turns = [(q[0][0] - p[-1][0], p, q) for p, q in zip(runs, runs[1:]) if p[0][-1] != q[0][-1]]
     away = min(t[0] for t in turns)
-    for t, *two in turns:
-        if t <= max(SIT, away):
-            for r in two:                              # 실수한 랩은 뺀다: 그 세 랩에서 가장 빠른 것보다 0.5% 넘게 느린 것
-                r = [x for x in r if x[1] <= 1.005 * min(y[1] for y in r)]
-                used[r[0][-1]].update(r)
-                D.append([(2 if r[0][-1] else -2) * sum(x[i] for x in r) / len(r) for i in (1, 2)])
-    (d, age), n = (sum(x) / len(D) for x in zip(*D)), [len(u) for u in used]
     if a["purpose"] == "race":
-        d, age, n = b["pace"] - a["pace"], 0, (a["n"], b["n"])
-    e = NOISE["lap"] * ((1 / n[0] + 1 / n[1]) / (2 / 3)) ** .5 * (1.6 if min(n) < 2 else 1)      # 한 랩끼리의 비교는 운전 차이가 훨씬 크게 섞인다
-    return d, (e * e + (WORN * age) ** 2 + (DAYS if away > LATE else 0) ** 2 + (RACE if a["purpose"] == "race" else 0) ** 2) ** .5
+        d, n = b["pace"] - a["pace"], (a["n"], b["n"])
+        var = LAP ** 2 * (1 / n[0] + 1 / n[1]) * (1.6 if min(n) < 2 else 1) ** 2 + RACE ** 2
+    else:
+        for t, p, q in turns:
+            if t <= max(SIT, away):
+                k = min(FEW, max(3, min(len(p), len(q))))
+                p, q = steady(p[-k:], s), steady(q[:k], s)
+                T.append((len(p) * len(q) / (len(p) + len(q)), p, q))
+        for w, *two in T:
+            for L_ in two:
+                z = (1 if L_[0][-1] else -1) * w / sum(t[0] for t in T) / len(L_)
+                for r in L_:                           # part: 이 랩이 차이에 들어간 몫. 바꾼 곳 둘에 낀 랩은 더해서, 오차가 실제로 쓴 랩 수대로 나온다
+                    d, age, part[r] = d + z * r[1], age + z * r[2], part.get(r, 0.0) + z
+        n = tuple(sum(r[-1] == i for r in part) for i in (0, 1))
+        var = (s * (SOLO if min(n) < 2 else 1)) ** 2 * sum(z * z for z in part.values())
+    return d, (var + (WORN * age) ** 2 + (DAYS if away > LATE else DAY if away > SIT else STOP) ** 2) ** .5, n
 
 
 def rough(a, b, k="few"):
@@ -775,9 +838,12 @@ def rough(a, b, k="few"):
     return ((1 / a.get(k, a["n"]) + 1 / b.get(k, b["n"])) / (2 / 3)) ** .5
 
 
-def verdict(a, b, adv, purpose, bias=0.0, clean=None):
-    """앞 셋업(a) → 지금 셋업(b)의 실제 결과. a,b: dict(m, pace, laps, n, setup), clean: 운전 차이를 뺀 미끄럼 변화"""
-    w, clean = weights(purpose, bias), clean or {}
+SEEN = 2.5                                                  # 결과에 적는 줄: 오차의 이만큼 배 넘게 달라진 것만. 실제 랩에서 2로 두면 셋업이 그대로여도 네 번에 한 번 줄이 나온다
+
+
+def verdict(a, b, adv, purpose, bias=0.0, clean=None, s=None, err=None):
+    """앞 셋업(a) → 지금 셋업(b)의 실제 결과. a,b: dict(m, pace, laps, n, setup), clean: 운전 차이를 뺀 미끄럼 변화, s: 이 운전자의 한 랩의 들쭉날쭉함(sway), err: 코너나 랩마다의 흩어짐에서 구한 오차"""
+    w, clean, err = weights(purpose, bias), clean or {}, err or {}
     b = dict(b, m={**b["m"], **{k: a["m"][k] + d if k.startswith("mid") else max(0.0, a["m"][k] + d) for k, d in clean.items() if k in a["m"] and k in b["m"]}})
     for k in CHOSEN:
         w.pop(k)
@@ -786,39 +852,39 @@ def verdict(a, b, adv, purpose, bias=0.0, clean=None):
     for k in LABEL:
         if k in a["m"] and k in b["m"] and k in adv.lev and k not in CHOSEN:
             d = b["m"][k] - a["m"][k]
-            z = d / ((CLEAN if k in clean else NOISE)[k] * (sf if k in WHERE else sc))
-            if abs(z) > .8 and max(severity(k, a["m"][k], adv.lev, a["m"]), severity(k, b["m"][k], adv.lev, b["m"])) > 0:
+            e = math.hypot((CLEAN if k in clean else NOISE)[k] * (sf if k in WHERE else sc), err.get(k, 0.0))
+            if abs(d) > SEEN * e and max(severity(k, a["m"][k], adv.lev, a["m"]), severity(k, b["m"][k], adv.lev, b["m"])) > 0:
                 rows.append(dict(name=LABEL[k], a=round(a["m"][k], 2), b=round(b["m"][k], 2), unit=UNIT[k], good=d < 0))
-    for k, nm, u, sign in (("vmax", "최고 속도", "km/h", 1), ("brk", "제동 거리(300→200km/h)", "m", -1)):
-        if a["m"].get(k) and b["m"].get(k):
+    for k, nm, u, sign in (("vmax", "최고 속도", "km/h", 1), ("brk", "제동 거리(풀 브레이크 300→200km/h)", "m", -1)):
+        if a["m"].get(k) and b["m"].get(k) and (k, purpose) != ("vmax", "race"):      # 레이스의 최고 속도는 앞차의 바람과 추월 모드가 셋업보다 크게 바꾼다
             d = b["m"][k] - a["m"][k]
-            if abs(d) > NOISE["top" if k == "vmax" else k] * (sc if k == "vmax" else rough(a, b, "stop")) * .8:
+            if abs(d) > (.8 * NOISE["top"] * sc if k == "vmax" else SEEN * math.hypot(NOISE[k] * rough(a, b, "stop"), err.get(k, 0.0))):      # 최고 속도는 같은 셋업이면 거의 같다
                 rows.append(dict(name=nm, a=round(a["m"][k], 1), b=round(b["m"][k], 1), unit=u, good=d * sign > 0))
-    dl, e = lapdiff(a, b)
+    dl, e, used = beside(a, b, s)
     both = {k: y for k, y in w.items() if k in a["m"] and k in b["m"]}      # 한쪽에서만 잰 것(1.2까지의 랩에는 휠스핀이 없다)은 견주지 않는다
     # 휠스핀, 잠김, 타이어는 셋업이 그대로여도 랩마다 크게 달라진다. 잰 그대로 쓰지 않고 이 결과까지 배운 값으로 본다(judge와 같다)
     x = delta(a["setup"], b["setup"])
     mb = {**b["m"], **{k: max(0.0, a["m"][k] + adv.model.car(a["car"])[k].predict(x)[0]) for k in both if k not in WHERE and k != "lap"}}
     car = adv.score(a["m"], both) - adv.score(mb, both)            # 랩타임을 뺀, 차의 움직임만의 결과
-    seen = dl is not None and abs(dl) > e * .8                     # 운전만으로도 생길 만한 차이는 세지 않는다
+    seen = dl is not None and abs(dl) > e                          # 운전만으로도 생길 만한 차이는 세지 않는다
     j = car - (w["lap"] * dl / .25 if seen else 0)
     if seen:
         rows.insert(0, dict(name="랩타임", a=None, b=None, d=round(dl, 3), unit="초", good=dl < 0))
     # 움직임이 나아 보여도 느려졌으면 좋아졌다고 하지 않고, 움직임이 나빠 보여도 빨라졌으면 나빠졌다고 하지 않는다
-    state = "good" if j > .25 and (dl is None or dl < 0) else "bad" if j < -.25 and (dl is None or dl > 0) else "same"
+    state = "good" if j > .25 and (dl is None or dl < -e * SHOWN) else "bad" if j < -.25 and (dl is None or dl > e * SHOWN) else "same"
     ch = [dict(k=k, name=NAME[k], frm=fmt(k, a["setup"][k]), to=fmt(k, b["setup"][k])) for k in KEYS if a["setup"][k] != b["setup"][k]]
-    return dict(state=state, rows=rows, changes=ch, dlap=round(dl, 3) if dl is not None else None, err=e, j=round(j, 2), car=round(car, 2))
+    return dict(state=state, rows=rows, changes=ch, dlap=round(dl, 3) if dl is not None else None, err=e, used=used, j=round(j, 2), car=round(car, 2))
 
 
-def judge(v, a, b, adv, purpose, bias, E, x, F=None, clean=None):
-    """verdict의 결과(v)를 계산한 변화와 함께 다시 본다. E, F: 앞 셋업(a)과 지금 셋업(b)에서 계산한 변화, x: 바꾼 칸 수, clean: 운전 차이를 뺀 미끄럼 변화
+def judge(v, a, b, adv, purpose, bias, E, x, F=None, clean=None, err=None):
+    """verdict의 결과(v)를 계산한 변화와 함께 다시 본다. E, F: 앞 셋업(a)과 지금 셋업(b)에서 계산한 변화, x: 바꾼 칸 수, clean: 운전 차이를 뺀 미끄럼 변화, err: 그 변화마다 코너끼리의 흩어짐에서 구한 오차
 
     같은 셋업으로 세 랩씩 달려도 랩타임은 0.25초쯤 달라진다. 잰 차이만 보면 좋은 변경도 넷에 하나는 나빠진 것으로 보인다."""
     w, sc = weights(purpose, bias), rough(a, b)
-    d, s, clean = E.both(F, x) if F else dict(E.delta(x, False)), E.sd(x), clean or {}
+    d, s, clean, err = E.both(F, x) if F else dict(E.delta(x, False)), E.sd(x), clean or {}, err or {}
     for q in WHERE:
         if q in d and q in a["m"] and q in b["m"]:
-            d[q], s[q] = fuse(d[q], s[q], *((clean[q], CLEAN[q] * sc) if q in clean else (b["m"][q] - a["m"][q], NOISE[q] * sc)))
+            d[q], s[q] = fuse(d[q], s[q], *((clean[q], math.hypot(CLEAN[q] * sc, err.get(q, 0.0))) if q in clean else (b["m"][q] - a["m"][q], NOISE[q] * sc)))
     if v["dlap"] is not None:
         d["lap"], s["lap"] = fuse(d["lap"], s["lap"], v["dlap"], v["err"])
     d = {q: y for q, y in d.items() if q in w and q not in CHOSEN}
@@ -831,5 +897,7 @@ def judge(v, a, b, adv, purpose, bias, E, x, F=None, clean=None):
     g += sum(bad(k, a["m"]) - bad(k, m) for k in rest)
     e = (e * e + sum(((bad(k, m, sd) - bad(k, m, -sd)) / 2) ** 2 for k, (_, sd) in rest.items())) ** .5
     p, up = chance(g, e), v["dlap"]
-    state = "good" if g > .1 and p >= CLEAR and (up is None or up < 0) else "bad" if g < -WORSE and p <= 1 - CLEAR and (up is None or up > 0) else "same"
+    # 재 보니 뚜렷이 느리다: 계산이 뭐라고 하든 나빠진 것이다. 지금 셋업을 한 랩만 견줬으면(다른 날 더 달렸어도) 그 랩이 실수였는지 모른다. 앞 셋업은 한 랩만 견줬어도 된다: 실수로는 느려지기만 한다
+    lost = up is not None and up > LOST * v["err"] and min(a["n"], v["used"][1]) > 1
+    state = "good" if g > .1 and p >= CLEAR and (up is None or up < -SHOWN * v["err"]) else "bad" if lost or g < -WORSE and p <= 1 - CLEAR and (up is None or up > 0) else "same"
     return dict(v, state=state, luck=v["state"] == "bad" and state != "bad", p=round(p, 2), lap=round(d["lap"], 3))

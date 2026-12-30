@@ -1,6 +1,7 @@
 """운전 스타일: 랩의 브레이크·스로틀·미끄럼에서 이 PC로 달리는 사람의 습관을 뽑는다. 이퀄과 논이퀄은 따로 본다."""
 from .analyze import CLASS_NAME, CLASSES, median, quant
 from .cause import fade
+from .const import LIMIT
 
 STEP = 5
 LAST = 80           # 뒤 미끄럼과 랩 일정함은 최근 이만큼의 랩만 본다. 사람이나 습관이 바뀌면 따라가게
@@ -83,7 +84,7 @@ def tips(P, setup=None):
     if hi("trail"):
         out.append("진입 때 뒤가 흔들리면 오프 스로틀 디프를 높게.")
     if lo("slide"):
-        out.append("뒤에 여유가 있습니다. 앞이 안 돌면 " + ("리어 안티롤바를" if setup and setup["FW"] >= 48 else "프론트 윙을") + " 높게.")
+        out.append("뒤에 여유가 있습니다." + ("" if setup and setup["RA"] >= LIMIT["RA"][1] else " 앞이 안 돌면 리어 안티롤바를 높게."))      # 프론트 윙은 대부분 끝까지 올려 쓴다
     if lo("thr"):
         out.append("뒤가 안정된 셋업이면 더 일찍 밟을 수 있습니다.")
     if lo("even"):

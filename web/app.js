@@ -55,7 +55,7 @@ function head() {
   const v = S.view, r = S.rx, on = r.age != null && r.age < 4, l = S.live;
   $("#dot").className = "dot " + (on ? "on" : r.game ? "warn" : "off");
   $("#title").textContent = v ? v.trackName : "F1 셋업 코치";
-  $("#sub").textContent = v ? [v.carName, v.stype, v.off ? (l ? "레이스는 추천에 안 씀" : "신호 없음") : on ? (l && l.num && l.status !== 0 ? `${l.num}랩 주행 중` : "차고") : "신호 없음"].filter(Boolean).join(" · ") : on ? "연결됨" : "게임 신호를 기다리는 중";
+  $("#sub").textContent = v ? [v.carName, v.stype, v.off ? (l ? `${v.long ? "레이스 연료" : "레이스"}는 추천에 안 씀` : "신호 없음") : on ? (l && l.num && l.status !== 0 ? `${l.num}랩 주행 중` : "차고") : "신호 없음"].filter(Boolean).join(" · ") : on ? "연결됨" : "게임 신호를 기다리는 중";
   $("#lapbar i").style.width = (l ? l.pct * 100 : 0) + "%";
   for (const b of $("#purpose").children) { b.setAttribute("aria-pressed", b.dataset.v === purpose); if (b.dataset.v === "auto") b.textContent = v ? `자동(${v.auto === "race" ? "레이스" : "퀄리"})` : "자동"; }
   $("#purpose").hidden = !S.prefs.race;
@@ -79,10 +79,11 @@ const amt = (x, u) => (u === "초" ? x.toFixed(2) : dec(x)) + esc(u);
 const result = (L, clean) => `<table><tbody>${L.map(r => `<tr><td>${esc(r.name)}</td><td class="num">${amt(r.a, r.unit)} → ${amt(r.b, r.unit)}</td><td class="dim">${r.good ? "좋아짐" : "나빠짐"}</td></tr>`).join("")}</tbody></table>${clean && L.some(r => r.unit === "°") ? `<p class="hint">미끄러짐은 운전 차이를 뺀 값입니다.</p>` : ""}`;
 // 코너마다 셋업 문제인지 운전 문제인지
 const turns = L => L.map(n => "T" + esc(n)).join(", ");
+const lapsOf = c => `${c.by ? c.by + " " : ""}${c.need}랩`;      // 다른 용도의 랩으로 계산한 화면이면 어느 랩을 세는지도
 const causes = c => {
   const top = c.setup.slice(0, 5), rest = c.setup.slice(5), tb = (L, f) => `<table class="mini"><tbody>${L.map(x => `<tr><td><b>T${esc(x.n)}</b> <span class="dim">${esc(x.cn)}</span></td>${f(x)}</tr>`).join("")}</tbody></table>`;
   return `<div class="cause spots"><div><h3>셋업 문제</h3>${top.length ? tb(top, x => `<td>${esc(x.name)}<small>${freq(x)}</small></td>`) + (rest.length ? `<p class="hint">그 밖에 ${turns(rest.map(x => x.n))}</p>` : "") : `<p class="hint">${c.need ? "랩이 더 필요합니다." : "없음"}</p>`}</div>
-    <div><h3>운전 문제</h3>${c.need ? `<p class="hint">이 셋업으로 ${c.need}랩 더 달리면 나옵니다.</p>` : c.drive.length ? tb(c.drive, x => `<td class="num"><b>${x.d.toFixed(2)}초</b></td><td>${x.why.map(w => `<div>${esc(w)}</div>`).join("")}</td>`) + `<p class="hint">내 가장 빠른 통과보다 보통 랩이 잃는 시간입니다.</p>` : `<p class="hint">없음</p>`}${c.gain >= .05 ? `<p class="hint">가장 빠른 통과만 이으면 <b>${clock(c.ideal)}</b> (최고 랩보다 ${c.gain.toFixed(2)}초 빠름)</p>` : ""}</div></div>`;
+    <div><h3>운전 문제</h3>${c.need ? `<p class="hint">이 셋업으로 ${lapsOf(c)} 더 달리면 나옵니다.</p>` : c.drive.length ? tb(c.drive, x => `<td class="num"><b>${x.d.toFixed(2)}초</b></td><td>${x.why.map(w => `<div>${esc(w)}</div>`).join("")}</td>`) + `<p class="hint">이 셋업의 가장 빠른 통과보다 보통 랩이 잃는 시간입니다.</p>` : `<p class="hint">없음</p>`}${c.gain >= .05 ? `<p class="hint">이 셋업의 가장 빠른 통과만 이으면 <b>${clock(c.ideal)}</b> (이 셋업 최고보다 ${c.gain.toFixed(2)}초 빠름)</p>` : ""}</div></div>`;
 };
 const lapBtn = id => `<button class="link" data-lap="${id}">코너 비교</button>`;
 
@@ -121,8 +122,8 @@ const spotBox = (c, f, need, fix, gear) => {
   const sl = f ? Object.keys(SLIPS).filter(k => Math.abs(f[k]) >= .02).sort((a, b) => own(b) - own(a) || Math.abs(f[b]) - Math.abs(f[a])).slice(0, 2).map(k => `${SLIPS[k]} <b>${sgn(f[k], 2)}°</b>`) : [];
   if (f && Math.abs(f.t) >= .005) sl.unshift(`<b>${sgn(f.t, 2)}초</b>`);
   const li = (k, n, b) => `<div><dt>${k ? `<i class="pt k${k}"></i>` : ""}${n}</dt><dd>${b}</dd></div>`;
-  return `<h3>T${esc(c.n)} <span class="dim">${esc(c.cn)}</span></h3><dl>${li("s", "셋업", c.setup.length ? c.setup.map(x => `${esc(x.name)}<small>${freq(x)}</small>`).join("") : "괜찮음")}
-    ${li("d", "운전", c.drive ? `보통 <b>${c.drive.d.toFixed(2)}초</b> 잃음<small>${c.drive.why.map(esc).join(", ")}</small>` : c.lose == null ? need && S.drill && S.drill.lose[c.n] != null ? `모든 셋업의 랩으로 보면 보통 <b>${S.drill.lose[c.n].toFixed(2)}초</b> 잃음<small>코칭 탭에 자세히</small>` : `<span class="dim">${need ? `${need}랩 더 필요` : "자료 부족"}</span>` : `괜찮음<small>가장 빠른 통과와 ${c.lose.toFixed(2)}초 차이</small>`)}
+  return `<h3>T${esc(c.n)} <span class="dim">${esc(c.cn)}</span></h3><dl>${li("s", "셋업", c.setup.length ? c.setup.map(x => `${esc(x.name)}<small>${freq(x)}</small>`).join("") : need ? `<span class="dim">${lapsOf(S.cause)} 더 필요</span>` : "괜찮음")}
+    ${li("d", "운전", c.drive ? `이 셋업에서는 보통 <b>${c.drive.d.toFixed(2)}초</b> 잃음<small>${c.drive.why.map(esc).join(", ")}</small>` : c.lose == null ? need && S.drill && S.drill.lose[c.n] != null ? `모든 셋업의 랩으로 보면 보통 <b>${S.drill.lose[c.n].toFixed(2)}초</b> 잃음<small>코칭 탭에 자세히</small>` : `<span class="dim">${need ? `${lapsOf(S.cause)} 더 필요` : "자료 부족"}</span>` : `괜찮음<small>가장 빠른 통과와 ${c.lose.toFixed(2)}초 차이</small>`)}
     ${f ? li("", "추천대로면", sl.length ? sl.join(", ") : "거의 그대로") : ""}${fix ? li("", "이 코너만", fix.name ? `${arrow(Object.assign({}, fix, {frm: `${fix.name} ${fix.frm}`}))}<small>${SLIPS[fix.f]} ${fix.part ? `약 ${-fix.part}% 감소(시속 130km 코너에서 시험한 값)` : `${sgn(fix.d, 2)}°`}, 랩타임 ${sgn(fix.lap, 2)}초${Math.abs(fix.st || 0) >= .005 ? `, 직선 ${sgn(fix.st, 2)}초` : ""}${fix.against ? " (추천과 반대 방향)" : ""}</small>` : `<span class="dim">${SLIPS[fix.f]}: ${fix.slow ? "줄이려면 랩타임을 잃음" : "항목 하나로는 거의 안 줄어듦"}</span>`) : ""}${gear ? li("", "탈출 기어", `지금 <b>${gear}단</b><small>${gear + 1}단으로도 나가 보세요. 덜 헛돌지만 가속은 약해질 수 있습니다</small>`) : ""}</dl>`;
 };
 async function spots() {
@@ -131,7 +132,7 @@ async function spots() {
   if (!s.x || !c.spots.length) { $("#spots").className = ""; $("#spots").innerHTML = causes(c); return; }      // 지나간 자리가 없는 옛날 랩뿐이면 목록만
   const by = Object.fromEntries(c.spots.map(x => [x.n, x])), fix = Object.fromEntries((S.advice.spots || []).map(x => [x.n, x])), first = (c.setup[0] || c.drive[0] || c.spots[0]).n;
   if (!spot || spot.track !== v.track || !by[spot.n]) spot = {track: v.track, n: first, auto: true}; else if (spot.auto) spot.n = first;
-  const marks = Object.fromEntries(c.spots.map(x => [x.n, {k: x.setup.length ? x.drive ? "b" : "s" : x.drive ? "d" : "", t: [x.setup.length && "셋업 문제", x.drive && "운전 문제"].filter(Boolean).join(", ") || "괜찮음"}]));
+  const marks = Object.fromEntries(c.spots.map(x => [x.n, {k: x.setup.length ? x.drive ? "b" : "s" : x.drive ? "d" : "", t: [x.setup.length && "셋업 문제", x.drive && "운전 문제"].filter(Boolean).join(", ") || (c.need ? "랩이 더 필요" : "괜찮음")}]));
   const show = n => { $("#spot").innerHTML = spotBox(by[n], fix[n], c.need, (c.cures || {})[n], (c.gears || {})[n]) + lineLink(n); };
   trackMap(el, s, marks, spot.n, n => { spot = {track: v.track, n}; show(n); }, `${v.trackName} 지도`); show(spot.n);
 }
@@ -165,33 +166,40 @@ const ahead = x => {
 };
 const big = (t, h = "") => `<p class="big">${t}</p>${h ? `<p class="hint">${h}</p>` : ""}`;
 
+const WHEEL = ["BB", "on"];      // 달리면서 핸들로 바꿀 수 있는 항목
+const racing = () => !!(S.view && S.view.live && S.view.stype.startsWith("레이스") && S.live && S.live.num && S.live.status);      // 레이스를 달리는 중: 지금은 셋업을 바꿀 수 없다
+
 function coach() {
-  const key = [S.ver, S.view && S.view.skey, purpose, S.view && S.view.live, S.view && S.view.purpose, S.view && S.view.off, S.view && S.view.track, S.advice && S.advice.note, S.advice && S.advice.left, S.prefs.asked, S.prefs.method].join();
+  const key = [S.ver, S.view && S.view.skey, purpose, S.view && S.view.live, S.view && S.view.purpose, S.view && S.view.off, S.view && S.view.track, S.advice && S.advice.note, S.advice && S.advice.left, S.prefs.asked, S.prefs.method, racing()].join();
   if (key === drawn) return; drawn = key;
   if (!S.view) {
-    main.innerHTML = `<section class="card"><h2>시작하기</h2><ol class="how"><li>게임 설정 → Telemetry Settings → <b>UDP Telemetry On, UDP Send Rate 60Hz</b><br><span class="dim">60Hz가 가장 정확합니다. 온라인에서 핑이 튀면 10Hz도 됩니다.</span></li><li>쓰던 셋업으로 <b>2~3랩</b> 달리기</li><li>여기 나온 대로 바꾸고 다시 달리기</li></ol></section>`; return;
+    main.innerHTML = `<section class="card"><h2>시작하기</h2><ol class="how"><li>게임 설정 → Telemetry Settings → <b>UDP Telemetry On</b><br><span class="dim">UDP Send Rate는 10Hz면 됩니다. 높이면 온라인에서 핑이 튈 수 있습니다.</span></li><li>쓰던 셋업으로 <b>2~3랩</b> 달리기</li><li>여기 나온 대로 바꾸고 다시 달리기</li></ol></section>`; return;
   }
   const a = S.advice, v = S.view, P = a.plan, R = a.verdict, need = v.purpose === "quali" ? "2~3랩" : "3~4랩", fe = new Set(a.feels || []);
   const fwKeep = a.state === "ok" && !a.hold && fe.size ? (a.note || []).find(n => n.startsWith("프론트 윙을 내리면 나아질 수 있지만")) : null;      // 고른 문제를 줄일 것이 프론트 윙 내리기뿐이라 권하지 않았다(advise.FWKEEP)
+  const slow = a.state === "ok" ? (a.note || []).find(n => n.endsWith("고른 느낌을 끄면 되돌릴 값이 나옵니다.")) : null;      // 앞 셋업이 더 빨랐지만 고른 느낌 때문에 되돌리라는 말을 접어 두었다
   let c;
   if (a.state === "plan") c = P.alt ? big(`'${esc(P.alt)}' 방향으로 다 바꿨습니다`, `${need} 달리면 결과가 나옵니다.`) + ahead(a.ahead) : P.rows.length ? `<p class="hint">${P.done === P.need ? `다 바꿨습니다. ${need} 달리면 결과가 나옵니다.` : `${P.need}개 중 ${P.done}개 바꿈`}</p>${parts(P.rows, a)}${fxKey(P.rows)}${[["다른 방향에서 고른 변경", P.side], ["추천에 없던 변경", P.other]].map(([t, L]) => L.length ? `<p class="note">${t}: ${L.map(r => `${esc(r.name)} ${esc(r.frm)}→${esc(r.now)}`).join(", ")}</p>` : "").join("")}${ahead(a.ahead)}` : big(`${need} 달려 주세요`, "바꾼 셋업의 결과를 비교합니다.");
   else if (!v.setup) c = big("차고에 들어가면 시작합니다");
   else if (a.state === "wait") c = big(`이 셋업으로 ${need} 달려 주세요`) + ahead(a.ahead) + (P ? `<h3>지난 추천 <span class="dim">${when(P.ts)}</span></h3><table class="mini"><tbody>${P.rows.map(r => `<tr><td>${esc(r.name)}${r.part === "quali" ? ` <span class="dim">퀄리 때만</span>` : ""}</td><td class="num">${arrow(r)}</td><td class="dim">${r.later ? "레이스 때" : `지금 ${esc(r.now)}`}</td></tr>`).join("")}</tbody></table>` : "");
   else if (a.state === "calc") c = a.left ? big("지난 랩을 다시 계산하고 있습니다", `${a.left}랩 남았습니다. 끝나면 추천이 나옵니다.`) : big("방금 달린 랩을 계산하고 있습니다", "몇 초면 끝납니다.");
+  else if (a.state === "more") c = big(a.est && a.by && a.by !== v.purpose ? `${a.by === "race" ? "레이스" : "퀄리"} ${a.more}랩 더, 또는 ${v.purposeName} ${a.own}랩을 달려 주세요` : `${a.more}랩 더 달려 주세요`, "불편한 곳이 있으면 느낌을 골라 주세요. 기다리지 않고 바로 고칠 것을 알려 드립니다.");      // 다른 용도의 랩으로 세고 있으면 어느 랩인지 적는다
   else if (a.state === "good") c = big("좋은 셋업으로 기억했습니다");
-  else if (a.hold) c = big("셋업은 그대로 두세요", "셋업 문제로 보이는 코너가 없습니다. 아래의 운전 문제부터 고쳐 보세요.");
+  else if (a.hold) c = big("셋업은 그대로 두세요", a.hold === "drive" ? "셋업 문제로 보이는 코너가 없습니다. 아래의 운전 문제부터 고쳐 보세요." : S.cause && S.cause.setup && S.cause.setup.length ? "아래 셋업 문제는 고쳐도 효과가 작거나, 랩타임을 잃거나, 다른 곳이 나빠집니다. 불편하면 느낌을 골라 주세요." : "지금 권할 만한 변경으로 얻을 시간은 0.03초도 안 됩니다. 불편한 곳이 있으면 느낌을 골라 주세요.");
+  else if (slow) c = big("고른 느낌을 고칠 변경이 없습니다", slow);
   else if (a.state === "ok") c = big("바꿀 것이 없습니다", fe.size ? fwKeep || "계산으로는 더 나아지는 변경이 없습니다." : (a.note || []).some(n => n.startsWith("남은 문제(")) ? "레이스 때 바꿀 수 있는 항목으로는 더 나아지지 않습니다." : S.cause && S.cause.setup && S.cause.setup.length ? "아래 셋업 문제는 고쳐도 효과가 작거나, 랩타임을 잃거나, 다른 곳이 나빠집니다. 불편하면 느낌을 골라 주세요." : "불편한 곳이 있으면 느낌을 골라 주세요.");
-  else c = `<p class="hint">${a.state === "revert" ? "방금 변경이 더 나빴습니다. 되돌리고" : "이렇게 바꾸고"} ${need} 달려 주세요.${!a.two && a.lap && a.picks.length > 1 ? ` 모두 바꾸면 예상 ${lapText(a.lap.d, a.lap.st)}${wide(a.lap.sd)}` : ""}</p>${parts(a.picks, a)}${fxKey(a.picks)}`;
+  else c = `<p class="hint">${a.state === "revert" ? "앞 셋업이 더 나은 것으로 나왔습니다. " : ""}${racing() && !(v.purpose === "race" && a.picks.every(r => WHEEL.includes(r.k))) ? "레이스가 끝나면 " : ""}${a.state === "revert" ? "되돌리고" : "이렇게 바꾸고"} ${need} 달려 주세요.${!a.two && a.lap && a.picks.length > 1 ? ` 모두 바꾸면 예상 ${lapText(a.lap.d, a.lap.st)}${wide(a.lap.sd)}` : ""}</p>${parts(a.picks, a)}${fxKey(a.picks)}`;
   if (a.top && a.top.rows.length) c += `<p class="note">이 차로 이 트랙에서 낸 ${esc(a.top.purpose)} 최고 <b>${clock(a.top.best)}</b>: 셋업 ${a.top.num} (${when(a.top.ts)}). ${a.top.rows.length > 6 ? `지금 셋업과 ${a.top.rows.length}개 항목이 다릅니다.` : `지금과 다른 것: ${chg(a.top.rows)}`}</p>`;
   if (a.state === "go" && !a.est) c += '<div id="s-road" class="slot"></div>';
   if (S.card) c += raceCard(S.card, a, v); else if (a.target) c += fold("all", "전체 셋업 보기", whole(P && P.alt ? {target: v.setup} : a, v));      // 다른 방향으로 다 바꿨으면 그 셋업이다
-  if (v.off && a.state === "wait") c = "";
+  if (v.off && (a.state === "wait" || a.state === "more")) c = "";      // 세지 않는 랩을 더 달리라고 하지 않는다
+  const under = !!c;
   if ((a.raceBack || []).length && a.state !== "calc") c += `<p class="note">레이스 때 되돌릴 값: ${a.raceBack.map(r => `${esc(r.name)} ${esc(r.frm)}→${esc(r.to)}`).join(", ")}</p>`;
-  if (v.off) c = `<p class="note off">레이스는 추천에 쓰지 않습니다.${S.run ? " 아래는 마지막 퀄리의 추천입니다." : ""}</p>` + c;
+  if (v.off) c = `<p class="note off">${v.long ? `기름을 ${v.long}kg 넘게 실은 연습은 레이스로 보고` : "레이스는"} 추천에 쓰지 않습니다.${v.long ? ` ${v.long}kg까지만 싣고 나가면 씁니다.` : ""}${under && S.run ? " 아래는 마지막 퀄리의 추천입니다." : ""}</p>` + c;
   if (v.fresh) c = `<p class="note off">처음 타는 트랙입니다.</p>` + c;
   const res = R ? `<p class="res"><span class="badge ${R.state}">${word(R)}${R.dlap != null ? ` ${sgn(R.dlap)}초` : ""}</span><span class="dim">셋업 ${R.ref}에서 ${R.changes.length > 3 ? `${R.changes.length}개 항목을 바꿈` : chg(R.changes)}</span></p>` : "";
   // 앞 셋업이 한 랩뿐이거나 결과가 확실하지 않으면, 앞 셋업도 다시 달려 보라고 한 줄로 알린다
-  const few = R && !R.apart && R.n[1] > 1 && R.n[0] < 2, again = R && R.n[1] > 1 && !R.met && (few || word(R) === "확실하지 않음") && ["go", "ok"].includes(a.state);
+  const few = R && !R.apart && R.n[1] > 1 && R.n[0] < 2, again = R && R.n[1] > 1 && !R.met && (few || word(R) === "확실하지 않음") && a.state === "ok";
   const like = R && R.on ? "같은 조건으로 " : "";
   const tip = again ? [`셋업 ${R.ref}도 ${like}다시 ${need} 달리면 비교가 더 정확해집니다${few ? "(지금 1랩)" : ""}.`] : few ? [`${like ? "같은 조건으로 달린 " : ""}셋업 ${R.ref}의 랩이 1개라 비교가 덜 정확합니다.`] : [];
   const nm = Object.fromEntries(S.params.map(p => [p.k, p.name]));
@@ -199,13 +207,14 @@ function coach() {
   const feel = !v.setup ? "" : `<section class="card"><h2>타 보니 어땠나요?</h2><p class="hint">고른 것을 먼저 고칩니다.</p>
     ${S.feels.map(g => `<div class="fg" role="group" aria-label="${esc(g.name)}"><span>${esc(g.name)}</span><div class="feel">${g.items.map(x => `<button data-feel="${x.k}" aria-pressed="${fe.has(x.k)}">${esc(x.name)}</button>`).join("")}</div></div>`).join("")}
     ${S.run || fe.has("good") ? `<div class="fg"><span>전체</span><div class="feel"><button data-feel="good" aria-pressed="${fe.has("good")}">이 셋업 좋음</button></div></div>` : ""}</section>`;
+  const mix = new Set((S.laps || []).map(l => l.purpose)).size > 1;      // 퀄리와 레이스의 랩이 함께 있으면 줄마다 어느 랩인지 적는다
   const run = S.run, sy = (S.symptoms || []).filter(x => x.sev > 0), box = (h, b) => `<section class="card"><h2>${h}</h2>${b}</section>`;
-  const more = (run ? box("셋업 상태", tiles([["최고 랩", clock(run.best)], ["최고 속도", run.vmax && Math.round(run.vmax)], ["제동 300→200", run.brk && run.brk.toFixed(0) + "m"], ["랩당 마모 앞/뒤", run.wearR && `${run.wearF.toFixed(1)} / ${run.wearR.toFixed(1)}%`]]) + syms(sy)) : "")
-    + ((S.laps || []).length ? box("달린 랩", `<table><tbody>${S.laps.map(l => `<tr${l.clean ? "" : ' class="dim"'}><td class="num">${clock(l.ms / 1000)}</td><td class="num">${l.clean && l.d != null ? (l.d ? sgn(l.d) : "최고") : ""}</td><td>${esc(l.why || l.tyre)}</td><td>${lapBtn(l.id)}</td></tr>`).join("")}</tbody></table>`) : "")
+  const more = (run ? box("셋업 상태", tiles([["최고 랩", clock(run.best)], ["최고 속도", run.vmax && Math.round(run.vmax)], ["풀 브레이크 300→200", run.brk && run.brk.toFixed(0) + "m"], ["랩당 마모 앞/뒤", run.wearR && `${run.wearF.toFixed(1)} / ${run.wearR.toFixed(1)}%`]]) + syms(sy)) : "")
+    + ((S.laps || []).length ? box("달린 랩", `<table><tbody>${S.laps.map(l => `<tr${l.clean ? "" : ' class="dim"'}><td class="num">${clock(l.ms / 1000)}</td><td class="num">${l.clean && l.d != null ? (l.d ? sgn(l.d) : "최고") : ""}</td><td>${mix ? `${esc(l.purpose)} · ` : ""}${esc(l.why || l.tyre)}</td><td>${lapBtn(l.id)}</td></tr>`).join("")}</tbody></table>`) : "")
     + ((S.alts || []).length ? box("다른 방향", `<table><tbody>${S.alts.map(x => `<tr><td><b>${esc(x.name)}</b></td><td>${chg(x.picks.filter(r => r.part !== "quali"))}${x.lap != null ? ` <span class="dim">예상</span> ${lapText(x.lap, x.st)}` : ""}</td></tr>`).join("")}</tbody></table>`) : "")
     + (R && R.rows.some(r => r.a != null) ? box("지난 변경의 결과", result(R.rows.filter(r => r.a != null), R.clean)) : "");
   const foc = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.feel;
-  main.innerHTML = `<div class="stack"><div class="cols"><div class="stack"><section class="card hero"><h2>${esc(v.purposeName)} 추천${v.num ? ` <span class="dim">셋업 ${esc(v.num)}</span>` : ""}</h2>${res}${c}${[...tip, ...(a.note || []).filter(n => n !== fwKeep)].map(n => `<p class="note">${esc(n)}</p>`).join("")}${skips}</section><div id="s-ask" class="slot"></div><div id="s-trip" class="slot"></div><div id="s-budget" class="slot"></div>${S.cause ? box("코너별 상태", `<div id="spots"><div class="spots2"><div><div id="map"></div><p class="legend"><span><i class="pt ks"></i>셋업 문제</span><span><i class="pt kd"></i>운전 문제</span><span><i class="pt k0"></i>괜찮음</span></p></div><div id="spot"></div></div>${S.cause.gain >= .05 ? `<p class="hint">가장 빠른 통과만 이으면 <b>${clock(S.cause.ideal)}</b> (최고 랩보다 ${S.cause.gain.toFixed(2)}초 빠름)</p>` : ""}${fold("causes", "목록으로 보기", `<p class="hint">거의 매 랩 나오면 셋업, 셋업이 같은데 랩마다 다르면 운전 문제로 봅니다.</p>` + causes(S.cause))}</div>`) : ""}</div>${feel}</div>${more ? fold("more", "자세히 보기", `<div class="cols even">${more}</div>`, "wide") : ""}</div>`;
+  main.innerHTML = `<div class="stack"><div class="cols"><div class="stack"><section class="card hero"><h2>${esc(v.purposeName)} 추천${v.num ? ` <span class="dim">셋업 ${esc(v.num)}</span>` : ""}</h2>${res}${c}${[...tip, ...(a.note || []).filter(n => n !== slow && (slow || n !== fwKeep))].map(n => `<p class="note">${esc(n)}</p>`).join("")}${skips}</section><div id="s-ask" class="slot"></div><div id="s-trip" class="slot"></div><div id="s-budget" class="slot"></div>${S.cause ? box("코너별 상태", `<div id="spots"><div class="spots2"><div><div id="map"></div><p class="legend"><span><i class="pt ks"></i>셋업 문제</span><span><i class="pt kd"></i>운전 문제</span><span><i class="pt k0"></i>${S.cause.need ? "랩이 더 필요" : "괜찮음"}</span></p></div><div id="spot"></div></div>${S.cause.gain >= .05 ? `<p class="hint">이 셋업의 가장 빠른 통과만 이으면 <b>${clock(S.cause.ideal)}</b> (이 셋업 최고보다 ${S.cause.gain.toFixed(2)}초 빠름)</p>` : ""}${fold("causes", "목록으로 보기", `<p class="hint">거의 매 랩 나오면 셋업, 셋업이 같은데 랩마다 다르면 운전 문제로 봅니다.</p>` + causes(S.cause))}</div>`) : ""}</div>${feel}</div>${more ? fold("more", "자세히 보기", `<div class="cols even">${more}</div>`, "wide") : ""}</div>`;
   if (foc) { const b = main.querySelector(`[data-feel="${foc}"]`); if (b) b.focus({preventScroll: true}); }
   if (S.cause) spots();
   for (const f of AFTER) f();
@@ -230,16 +239,16 @@ async function history(auto) {
   const card = r => { const x = r.verdict, id = recId(r), all = open.has("all" + id), L = all ? r.laps : r.laps.slice(0, 5), m = r.m;
     return `<article class="card rec"><header><b class="t">${clock(r.best)}</b><b>셋업 ${r.num}</b><span>${when(r.ts)}</span><span>${esc(r.carName)}${r.purpose === "race" ? " · 레이스" : ""}</span>${x ? `<span class="badge ${x.state}">${word(x)}${x.dlap != null ? ` ${sgn(x.dlap)}초` : ""}</span>` : `<span class="dim">${r.n ? "첫 셋업" : "깨끗한 랩 없음"}</span>`}</header>
     <h3>셋업 ${copyBtn(`${r.trackName} · ${r.carName} · ${r.purpose === "race" ? "레이스" : "퀄리"} ${clock(r.best)}`, r.setup)}${x ? ` <span class="dim">파란 값은 셋업 ${esc(x.ref)}에서 바꾼 것</span>` : ""}</h3>${strip(r.setup, x ? x.changes.map(c => c.k) : [])}
-    <h3>추천 변경점${r.old && r.picks.length ? ` <span class="dim">이전 버전의 추천</span>` : ""}</h3>${r.picks.length ? `<table class="mini"><tbody>${r.picks.map(p => `<tr><td>${esc(p.name)}${p.part === "quali" ? ` <span class="dim">퀄리 때만</span>` : ""}</td><td class="num">${arrow(p)}</td><td class="dim">${esc(p.short)}</td><td>${p.done ? `<span class="now ok">적용함</span>` : ""}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">없음</p>`}
+    <h3>추천 변경점${r.old && r.picks.length ? ` <span class="dim">이전 버전의 추천</span>` : ""}</h3>${r.picks.length ? `<table class="mini"><tbody>${r.picks.map(p => `<tr><td>${esc(p.name)}${p.part === "quali" ? ` <span class="dim">퀄리 때만</span>` : ""}</td><td class="num">${arrow(p)}</td><td class="dim">${esc(p.short)}</td><td>${p.done ? `<span class="now ok">적용함</span>` : ""}</td></tr>`).join("")}</tbody></table>` : `<p class="hint">${r.short ? "랩이 모자라 추천하지 않았습니다." : "없음"}</p>`}
     <h3>달린 랩</h3><div class="scroll"><table class="laps"><thead><tr><th class="num">랩타임</th><th class="num">차이</th><th class="num">구간 1</th><th class="num">구간 2</th><th class="num">구간 3</th><th class="num">최고 속도</th><th>타이어</th><th>언제</th><th>비고</th><th></th></tr></thead><tbody>${L.map(lapRow).join("")}</tbody></table></div>
     ${r.laps.length > 5 ? `<button class="link" data-all="${esc(id)}">${all ? "최근 5랩만 보기" : `${r.laps.length}랩 모두 보기`}</button>` : ""}
-    ${fold("rec" + id, "자세히 보기", `<div class="cols even"><section><h3>셋업 상태</h3>${r.sym ? tiles([["최고 속도", m.vmax && Math.round(m.vmax)], ["제동 300→200", m.brk && m.brk.toFixed(0) + "m"], ["랩당 마모 앞/뒤", m.wearR && `${m.wearF.toFixed(1)} / ${m.wearR.toFixed(1)}%`]]) + syms(r.sym) : `<p class="hint">깨끗한 랩이 없어 계산하지 못했습니다.</p>`}${r.feels.length ? `<p class="hint">고른 느낌: ${r.feels.map(esc).join(", ")}</p>` : ""}</section>
-      ${x ? `<section><h3>셋업 ${x.ref}에서 바꾼 것</h3><table><tbody>${x.changes.map(c => `<tr><td>${esc(c.name)}</td><td class="num">${arrow(c)}</td></tr>`).join("")}</tbody></table><h3>바꾼 결과</h3>${x.rows.length ? result(x.rows, x.clean) : `<p class="hint">${x.apart ? `${esc(x.apart)} 달라 비교하지 않았습니다.` : `${x.odd ? "비교한 것 가운데 " : ""}랩타임 말고는 뚜렷한 차이가 없습니다.`}</p>`}${x.on ? `<p class="hint">같은 조건(${esc(x.on)})으로 달린 랩끼리 비교했습니다.</p>` : ""}${x.odd ? `<p class="hint">${esc(x.odd)} 비교하지 않았습니다.</p>` : ""}${Math.min(...x.n) < 2 && !x.apart ? `<p class="hint">한 랩만 달린 쪽이 있어 덜 정확합니다.</p>` : ""}</section>` : ""}</div>${r.cause ? causes(r.cause) : ""}
+    ${fold("rec" + id, "자세히 보기", `<div class="cols even"><section><h3>셋업 상태</h3>${r.sym ? tiles([["최고 속도", m.vmax && Math.round(m.vmax)], ["풀 브레이크 300→200", m.brk && m.brk.toFixed(0) + "m"], ["랩당 마모 앞/뒤", m.wearR && `${m.wearF.toFixed(1)} / ${m.wearR.toFixed(1)}%`]]) + syms(r.sym) : `<p class="hint">깨끗한 랩이 없어 계산하지 못했습니다.</p>`}${r.feels.length ? `<p class="hint">고른 느낌: ${r.feels.map(esc).join(", ")}</p>` : ""}</section>
+      ${x ? `<section><h3>셋업 ${x.ref}에서 바꾼 것</h3><table><tbody>${x.changes.map(c => `<tr><td>${esc(c.name)}</td><td class="num">${arrow(c)}</td></tr>`).join("")}</tbody></table><h3>바꾼 결과</h3>${x.rows.length ? result(x.rows, x.clean) : `<p class="hint">${x.apart ? `${esc(x.apart)} 달라 비교하지 않았습니다.` : `${x.odd ? "랩타임을 뺀 나머지 비교에서는" : x.brk ? "미끄러짐이나 제동 거리에는" : "미끄러짐에는"} 뚜렷한 차이가 없습니다.`}</p>`}${x.on ? `<p class="hint">같은 조건(${esc(x.on)})으로 달린 랩끼리 비교했습니다.</p>` : ""}${x.odd ? `<p class="hint">${esc(x.odd)} 비교하지 않았습니다.</p>` : ""}${x.few && !x.apart ? `<p class="hint">한쪽은 한 랩으로만 비교해서 덜 정확합니다.</p>` : ""}</section>` : ""}</div>${r.cause ? causes(r.cause) : ""}
       <button class="link" data-hide="${rows.indexOf(r)}">${dropText(id)}</button>`)}</article>`; };
   const armed = () => auto && drop ? [...main.querySelectorAll("[data-hide]")].find(x => x.textContent === dropText(drop)) : null, b0 = armed(), y0 = b0 ? b0.getBoundingClientRect().top : -1;
   main.innerHTML = `${bar()}<div class="stack"><div class="maps">${maps.map(x => `<button data-map="${x.track}" aria-pressed="${x.track === m.track}"><b>${esc(x.trackName)}</b><span>${x.best ? clock(x.best / 1000) : "기록 없음"}</span></button>`).join("")}</div>
     ${cars.length > 1 ? `<div>${seg("car", [["", "모든 차"], ...cars.map(([k, n]) => [esc(k), esc(n)])], F.car, "차")}</div>` : ""}
-    <div id="htrip" class="slot"></div>${rows.length ? `${fold("hhelp", "표 읽는 법", `<p class="hint">셋업은 앞 / 뒤 순서입니다. 디프는 온 / 오프. 굵은 구간 기록은 이 트랙에서 같은 차, 같은 용도(퀄리·레이스)로 낸 최고입니다. 셋업끼리의 차이는 셋업을 바꾸기 앞뒤로 세 랩까지의 평균끼리(레이스는 가운데 랩끼리) 견준 것입니다.</p>`)}${rows.map(card).join("")}` : `<section class="card">${big("이 트랙은 아직 기록이 없습니다")}</section>`}</div>`;
+    <div id="htrip" class="slot"></div>${rows.length ? `${fold("hhelp", "표 읽는 법", `<p class="hint">셋업은 앞 / 뒤 순서입니다. 디프는 온 / 오프. 굵은 구간 기록은 이 트랙에서 같은 차, 같은 용도(퀄리·레이스)로 낸 최고입니다. 셋업끼리의 차이는 셋업을 바꾸기 바로 앞 세 랩과 바로 뒤 세 랩(두 쪽 다 더 달렸으면 다섯 랩까지)의 평균끼리(레이스는 평소 랩끼리) 견준 것입니다. 앞 셋업으로 돌아와 달린 랩도 함께 견줍니다.</p>`)}${rows.map(card).join("")}` : `<section class="card">${big("이 트랙은 아직 기록이 없습니다")}</section>`}</div>`;
   tripH(rows, t);
   const b1 = armed(); if (b1 && y0 > 0 && y0 < innerHeight) scrollBy(0, b1.getBoundingClientRect().top - y0);      // 빼려고 한 번 누른 버튼은 목록이 저절로 다시 그려져도 보던 자리에 둔다
   main.querySelectorAll("[data-map]").forEach(b => b.onclick = async () => { F = {track: +b.dataset.map, car: ""}; C = {lap: null, ref: null}; zoom = null; await history(); const x = main.querySelector(`[data-map="${F.track}"]`); if (x) x.focus({preventScroll: true}); });
@@ -396,7 +405,7 @@ const news = v => S.app.repo ? ` <a href="https://github.com/${esc(S.app.repo)}/
 function live() {
   const put = (el, h) => { if (el && el.dataset.h !== h) { el.innerHTML = h; el.dataset.h = h; } }, r = S.rx, u = S.app;
   const hz = r.age != null && r.age < 4 ? S.hz : 0;     // 게임이 지금 1초에 보내는 횟수. 아직 모르면 0
-  put($("#rate"), hz && hz < 30 ? "랩타임은 그대로 정확합니다. 코너 수치는 60Hz 때보다 조금 거칠고, 제동 거리는 10Hz에서 2m쯤까지 길게 나올 수 있습니다. 온라인에서 핑이 튀면 지금대로 두세요." : "");
+  put($("#rate"), hz && hz < 30 ? "이대로 쓰면 됩니다. 랩타임은 그대로 정확하고, 코너 수치만 조금 거칩니다(제동 거리는 2m쯤까지 길게 나올 수 있습니다)." : "");
   put($("#sig"), r.age != null && r.age < 4 ? `<span class="badge good">받는 중 (${r.port}번)${hz ? ` · ${hz}Hz` : ""}</span>` : r.open.length ? `신호 없음 (${r.open.join(", ")}번 대기)` : "포트를 열지 못함");
   const t = !u.can ? "" : u.busy ? (u.busy === "받기" ? "받는 중" : "확인 중") : u.latest || "아직 모름";
   put($("#latest"), `<b>${esc(t)}</b>${u.latest && !u.busy ? ` <span class="dim">${u.newer ? "새 버전" : "최신입니다"}</span>${u.newer ? news(u.latest) : ""}` : ""}`);
@@ -492,15 +501,15 @@ main.addEventListener("click", async e => {
 // 셋업을 가리지 않고 모은 랩으로 본 운전(/api/drill). 연습할 코너는 셋까지 보여 주고, 무엇을 바꿀지는 엔진이 확인한 줄(tell)만 적는다
 const drillHalf = x => { const f = Math.floor(x); return x - f === .5 ? f + Math.abs(f % 2) : Math.round(x); };      // 파이썬의 round처럼 딱 절반은 짝수로: 엔진이 만든 '158 → 163'과 표의 숫자가 어긋나지 않게
 const drillAt = x => x < 0 ? `정점 ${-x}m 앞` : x > 0 ? `정점 ${x}m 뒤` : "정점";
-// 수치의 이름과 적는 법(앞의 여덟 개가 '자세히' 표의 줄). 거리는 5m, 속도는 1km/h, 페달은 1%까지만 적는다
-const DRILL = {bk: ["브레이크 시작", v => `정점 ${v}m 앞`], pk: ["브레이크 최대", v => v + "%"], rel: ["브레이크 떼는 길이", v => v + "m"], vmin: ["최저 속도", v => v + "km/h"], full: ["풀스로틀", drillAt], vex: ["탈출 속도", v => v + "km/h"],
+// 수치의 이름과 적는 법(앞의 아홉 개가 '자세히' 표의 줄). 거리는 5m, 속도는 1km/h, 페달은 1%까지만 적는다
+const DRILL = {lift: ["스로틀 떼기", v => `정점 ${v}m 앞`], bk: ["브레이크 시작", v => `정점 ${v}m 앞`], pk: ["브레이크 최대", v => v + "%"], rel: ["브레이크 떼는 길이", v => v + "m"], vmin: ["최저 속도", v => v + "km/h"], full: ["풀스로틀", drillAt], vex: ["탈출 속도", v => v + "km/h"],
   trail: ["돌면서 밟은 브레이크", v => v + "m"], fix: ["핸들 고쳐 잡기", v => v + "번"], thmin: ["가장 뗐을 때 스로틀", v => v + "%"], coast: ["발을 떼고 간 거리", v => v + "m"]};
 // raw: 엔진의 수치 그대로(페달은 0~1이고, 가운데 값이라 2.5m 같은 것도 있다). 아니면 이미 적을 단위로 온 값(방금 랩의 did)
 const drillVal = (k, v, raw) => v == null ? "-" : (DRILL[k] || [k, String])[1](!raw ? v : /^(pk|thmin)$/.test(k) ? drillHalf(v * 100) : /^(vmin|vex|fix)$/.test(k) ? drillHalf(v) : 5 * drillHalf(v / 5));
 // 잃는 곳 한 줄(w: 보통 통과가 가장 많이 늦어지는 60m). 직선에서 벌어진 코너는 창의 속도가 아니라 탈출 속도를 적는다
 const drillWhere = (w, c) => {
   const st = w.zone === "straight", v = st ? c.vals.vex.map(x => drillHalf(x)) : w.v, th = w.th.map(x => drillHalf(x * 100));
-  return `${st ? "탈출 속도가 낮아 직선에서 벌어짐" : w.even ? "코너 전체에서 조금씩" : `${drillAt(w.a)} ~ ${drillAt(w.b)}에서 ${w.d.toFixed(2)}초`} · ${st ? "" : w.even ? "가장 벌어진 60m의 평균 속도: " : "이 구간 평균 속도: "}빠른 통과 ${v[0]}km/h, 보통 ${v[1]}km/h${!st && Math.abs(th[0] - th[1]) >= 8 ? ` · 스로틀 ${th[0]}% / ${th[1]}%` : ""}`;      // 스로틀은 뚜렷이(8%) 다를 때만
+  return `${st ? "탈출 속도가 낮아 직선에서 벌어짐" : w.even ? "코너 전체에서 조금씩" : `${c.to ? "T" + esc(w.n || c.n) + " " : ""}${drillAt(w.a)} ~ ${drillAt(w.b)}에서 ${w.d - (c.tot ?? c.lose) >= .005 ? "가장 많이" : w.d.toFixed(2) + "초"}`} · ${st ? "" : w.even ? "가장 벌어진 60m의 평균 속도: " : "이 구간 평균 속도: "}빠른 통과 ${v[0]}km/h, 보통 ${v[1]}km/h${!st && Math.abs(th[0] - th[1]) >= 8 ? ` · 스로틀 ${th[0]}% / ${th[1]}%` : ""}`;      // 스로틀은 뚜렷이(8%) 다를 때만. 뒤에서 되찾아 코너 전체보다 많이 잃은 곳은 시간을 적지 않는다
 };
 // 방금 랩이 이 코너에서 어땠는지. 깨끗하지 않은 랩은 첫 코너 아래에 한 번만 알린다. 게임 신호가 없으면 지난 세션의 랩이므로 "마지막 랩"이라고 적는다
 const lastW = () => (S.drill || {}).now && S.rx && S.rx.age != null && S.rx.age < 4 ? "방금 랩" : "마지막 랩";      // now: 마지막 랩이 지금 세션의 랩이다(새 세션의 첫 랩 전이나 추천에 쓰지 않는 레이스 중에는 아니다)
@@ -512,17 +521,19 @@ const drillLast = (c, d, first) => {
 // 코너 하나의 수치 표와, 그 코너의 그래프로 가는 단추(볼 랩: 마지막 깨끗한 랩, 비교할 랩: 이 코너를 가장 빨리 지난 랩)
 const drillTable = (c, d) => {
   const z = d.last && d.last.clean ? d.last.vals[c.n] : null, see = d.last && d.last.clean ? d.last.id : ((S.laps || []).find(l => l.clean) || {id: d.best_id}).id, td = (k, v) => `<td>${drillVal(k, v, 1)}</td>`;
-  return `<div class="scroll"><table class="drt"><thead><tr><th></th><th>빠른 통과</th><th>보통 통과</th>${z ? `<th>${lastW()}</th>` : ""}</tr></thead><tbody>${Object.keys(DRILL).slice(0, 8).map(k => `<tr><td class="dim">${DRILL[k][0]}</td>${td(k, c.vals[k][0])}${td(k, c.vals[k][1])}${z ? td(k, z[k]) : ""}</tr>`).join("")}</tbody></table></div>
-  <p class="hint">빠른 통과: 이 코너를 가장 빨리 지난 ${c.fast.length}번의 가운데 값 · 보통 통과: 나머지 ${c.of - c.fast.length}번. 10m(속도 3km/h)보다 작은 차이는 랩마다 달라지는 폭 안입니다.</p>
+  return `<div class="scroll"><table class="drt"><thead><tr><th></th><th>빠른 통과</th><th>보통 통과</th>${z ? `<th>${lastW()}</th>` : ""}</tr></thead><tbody>${Object.keys(DRILL).slice(0, 9).map(k => `<tr><td class="dim">${DRILL[k][0]}</td>${td(k, c.vals[k][0])}${td(k, c.vals[k][1])}${z ? td(k, z[k]) : ""}</tr>`).join("")}</tbody></table></div>
+  <p class="hint">빠른 통과: 이 ${c.to ? "구간을" : "코너를"} 가장 빨리 지난 ${c.fast.length}번의 가운데 값 · 보통 통과: 나머지 ${c.of - c.fast.length}번. 10m(속도 3km/h)보다 작은 차이는 랩마다 달라지는 폭 안입니다.</p>
   <p class="meta"><button class="link" data-lap="${see}" data-ref="${c.best_id !== see ? c.best_id : c.fast.find(i => i !== see) ?? ""}" data-zoom="${esc(c.n)}">그래프와 주행 라인 보기</button></p>`;
 };
-const drillItem = (c, d, first) => `<div class="dri${first ? " one" : ""}"><div class="top"><span class="nm">${first ? "<i>1</i>" : ""}T${esc(c.n)} <span class="dim">${esc(c.cn)}</span></span><span>보통 <b>${c.lose.toFixed(2)}초</b> 잃음</span></div>
-  ${c.where ? `<p>${drillWhere(c.where, c)}</p>` : ""}${c.tell.map(t => `<p class="do">${esc(t.text)}</p>`).join("")}${!d.race && !c.say ? `<p class="hint">8랩부터, 차이가 뚜렷하면 무엇을 바꿀지 알려 줍니다(지금 ${c.of}랩)</p>` : !d.race && !c.tell.length && !c.setup.length ? `<p class="hint">무엇을 바꿀지는 아직 뚜렷하지 않습니다. 아래 표에서 빠른 통과와 견줘 보세요.</p>` : ""}
+// 이어진 코너까지 한 묶음으로 센 것은 "T4~T5"
+const drillName = c => `T${esc(c.n)}${c.to ? "~T" + esc(c.to) : ""}`;
+const drillItem = (c, d, first) => `<div class="dri${first ? " one" : ""}"><div class="top"><span class="nm">${first ? "<i>1</i>" : ""}${drillName(c)} <span class="dim">${esc(c.cn)}</span></span><span>보통 <b>${(c.tot ?? c.lose).toFixed(2)}초</b> 잃음</span></div>
+  ${c.where ? `<p>${drillWhere(c.where, c)}</p>` : ""}${c.to ? `<p class="hint">여기서 빠져나오는 속도가 T${esc(c.to)}까지 이어져서 함께 셌습니다.</p>` : ""}${c.tell.map(t => `<p class="do">${esc(t.text)}</p>`).join("")}${!d.race && !c.say ? `<p class="hint">8랩부터, 차이가 뚜렷하면 무엇을 바꿀지 알려 줍니다(지금 ${c.of}랩)</p>` : !d.race && !c.tell.length && !c.setup.length ? `<p class="hint">무엇을 바꿀지는 아직 뚜렷하지 않습니다. 아래 표에서 빠른 통과와 견줘 보세요.</p>` : ""}
   ${c.setup.length ? `<p class="hint">셋업도 관련: ${c.setup.map(y => `${esc(y.name)}(${y.of}랩 중 ${y.hit}랩)`).join(", ")}. ${S.advice && ((S.advice.picks || []).length || S.advice.state === "plan") ? S.advice.state === "plan" && (S.advice.plan.alt || S.advice.plan.done === S.advice.plan.need) ? "바꾼 셋업으로 먼저 달려 보세요." : "셋업 추천을 먼저 따르세요." : "셋업 때문일 수도 있습니다."}</p>` : ""}${drillLast(c, d, first)}${fold(`dr${d.track}_${c.n}`, `T${esc(c.n)} 자세히`, drillTable(c, d))}</div>`;
 // 모든 코너의 표. 잃는 시간이 커도 연습할 코너로 삼지 않은 까닭을 옆에 적는다(엔진의 drill.plan이 고르는 규칙과 같다)
 const drillAll = d => {
   const max = Math.max(.1, ...d.corners.map(c => c.lose || 0)), zone = c => (c.where || {}).zone, left = d.corners.filter(c => c.left >= .03).sort((a, b) => b.left - a.left).slice(0, 3);
-  const why = c => !c.big || d.top.includes(c.n) ? "" : c.one ? "셋업 차이일 수 있음" : c.flat ? "다 밟고 지남" : zone(c) === "start" ? "출발선" : zone(c) === "straight" && !(c.vals.vex[0] - c.vals.vex[1] >= 3) ? "직선" : "";
+  const why = c => !c.big || d.top.includes(c.n) ? "" : c.one ? "셋업 차이일 수 있음" : c.after ? `T${esc(c.after)}에서 이어짐` : c.flat ? "다 밟고 지남" : zone(c) === "start" ? "출발선" : zone(c) === "straight" && !(c.vals.vex[0] - c.vals.vex[1] >= 3 && c.where.v[0] - c.where.v[1] <= 2 * (c.vals.vex[0] - c.vals.vex[1])) ? "직선" : "";
   return `<div class="scroll"><table class="cor dra"><thead><tr><th>코너</th><th>보통 잃는 시간</th><th class="num">들쭉날쭉</th><th class="num">최고 랩에서 남긴 시간</th><th class="num">통과</th><th></th></tr></thead><tbody>${d.corners.map(c => `<tr><td>T${esc(c.n)} <span class="dim">${esc(c.cn)}</span></td>${c.lose != null ? `<td><span class="drb" aria-hidden="true"><i style="width:${(c.lose / max * 100).toFixed(1)}%"></i></span>${c.lose.toFixed(2)}초</td><td class="num">±${c.sd.toFixed(2)}초</td><td class="num">${c.left == null ? "-" : c.left.toFixed(2) + "초"}</td>`
     : `<td class="dim">-</td><td class="num dim">-</td><td class="num dim">-</td>`}<td class="num">${c.of}</td><td class="dim">${why(c)}</td></tr>`).join("")}</tbody></table></div>
   ${left.length ? `<p class="hint">최고 랩에서 남긴 시간이 큰 코너: ${left.map(c => `T${esc(c.n)} ${c.left.toFixed(2)}초`).join(", ")}</p>` : ""}`;
@@ -539,7 +550,7 @@ async function drill(force) {
     : `${d.testing && top.length ? `<p class="note off">지금은 바꾼 셋업을 시험하는 중입니다. 평소처럼 2~3랩을 달린 뒤에 연습하세요.</p>` : ""}${d.race ? `<p class="note">레이스 랩은 앞차와 타이어의 영향이 섞여 있어 어디서 얼마나 잃는지만 보여 주고, 무엇을 바꿀지는 말하지 않습니다.</p>` : ""}
     <div class="tile drs">${stat.map(([n, t, tip]) => `<div${tip ? ` tabindex="0" data-tip="${tip}"` : ""}><span>${n}</span><b>${clock(t)}</b></div>`).join("")}</div>
     ${top.length ? drillItem(top[0], d, true) + (top.length > 1 ? `<h3>그다음</h3>${top.slice(1).map(c => drillItem(c, d)).join("")}` : "")
-      : any ? big("연습할 코너로 꼽을 곳이 없습니다", "잃는 시간이 큰 코너는 셋업 차이나 직선 때문일 수 있거나 다 밟고 지나는 코너라서 뺐습니다. 아래 표에 있습니다.") : big("크게 잃는 코너가 없습니다", !d.race && d.median - d.best >= .1 ? `평소 랩은 최고 랩보다 ${(d.median - d.best).toFixed(2)}초 느리지만, 한 코너가 아니라 여러 코너에 조금씩 나뉘어 있습니다.` : "코너마다 고르게 달리고 있습니다.")}
+      : any ? big("연습할 코너로 꼽을 곳이 없습니다", "잃는 시간이 큰 코너는 셋업 차이나 직선, 앞 코너에서 이어진 것, 다 밟고 지나는 곳이라 뺐습니다. 아래 표에 있습니다.") : big("크게 잃는 코너가 없습니다", !d.race && d.median - d.best >= .1 ? `평소 랩은 최고 랩보다 ${(d.median - d.best).toFixed(2)}초 느리지만, 한 코너가 아니라 여러 코너에 조금씩 나뉘어 있습니다.` : "코너마다 고르게 달리고 있습니다.")}
     ${fold("drall", "코너마다 잃는 시간", drillAll(d))}`;
   const by = !d.trackName ? "" : [d.trackName, d.purposeName, d.need ? "" : `깨끗한 ${d.n}랩(셋업 ${d.sets}개)으로 계산`].filter(Boolean).map(esc).join(" · ");
   main.innerHTML = `<div class="stack"><section class="card drill"><h2>연습할 코너</h2>${by ? `<p class="hint">${by}</p>` : ""}${body}</section></div>`;
@@ -553,8 +564,8 @@ function budget() {
   const set = a.state === "plan" ? null : L ? L.d : a.state === "ok" || a.state === "good" ? 0 : null, max = Math.max(.3, drive || 0, Math.abs(set || 0));
   const bar = (x, c) => `<span class="budb" aria-hidden="true">${x ? `<i class="${c}" style="width:${(Math.abs(x) / max * 100).toFixed(1)}%"></i>` : ""}</span>`, see = `<button class="link" data-t2="drill">코칭 보기</button>`;
   const dr = d.need ? `<span class="wide dim">깨끗한 랩이 5개 모이면 나옵니다(지금 ${d.n}랩)</span>` : !d.top.length ? `<span class="wide">${d.big ? "연습할 코너로 꼽을 곳이 없습니다" : "크게 잃는 코너가 없습니다"} ${see}</span>`      // 크게 잃어도 셋업 차이나 직선 탓일 수 있으면 꼽지 않는다
-    : `${race ? "" : bar(drive, "d")}<div${race ? ' class="wide"' : ""}>${race ? "" : `<b>${drive.toFixed(2)}초</b> `}<span class="dim">연습할 코너에서 보통 잃는 시간 ·</span> ${d.top.map(c => `<button class="link" data-t2="drill">T${esc(c.n)} ${c.lose.toFixed(2)}초</button> `).join("")}${see}</div>`;
-  const se = `${bar(L && L.d <= -.005 ? L.d : 0, "s")}<div>${a.state === "plan" ? "시험 중" : L ? `계산상 <b>${sgn(L.d, 2)}초</b>${wide(L.sd)} <span class="dim">${sgn(L.d, 2)[0] === "+" ? (a.feels || []).some(f => f !== "good") ? "· 고른 느낌을 고치는 쪽으로" : "· 안정 쪽으로" : "이번 추천을 따르면"}</span>` : set === 0 ? "바꿀 것 없음" : a.state === "go" ? "이 추천에는 랩타임 예상이 없습니다" : "-"}</div>`;
+    : `${race ? "" : bar(drive, "d")}<div${race ? ' class="wide"' : ""}>${race ? "" : `<b>${drive.toFixed(2)}초</b> `}<span class="dim">연습할 코너에서 한 랩에 보통 잃는 시간 ·</span> ${d.top.map(c => `<button class="link" data-t2="drill">${drillName(c)} ${c.lose.toFixed(2)}초</button> `).join("")}${see}</div>`;
+  const se = `${bar(L && L.d <= -.005 ? L.d : 0, "s")}<div>${a.state === "plan" ? "시험 중" : L ? `${L !== a.lap ? "퀄리 기준 " : ""}계산상 <b>${sgn(L.d, 2)}초</b>${wide(L.sd)} <span class="dim">${sgn(L.d, 2)[0] === "+" ? (a.feels || []).some(f => f !== "good") ? "· 고른 느낌을 고치는 쪽으로" : "· 안정 쪽으로" : "이번 추천을 따르면"}</span>` : set === 0 ? (a.note || []).some(n => n.endsWith("고른 느낌을 끄면 되돌릴 값이 나옵니다.")) ? "앞 셋업이 더 빨랐음" : "바꿀 것 없음" : a.state === "revert" ? "앞 셋업이 더 빨랐음" : a.state === "go" ? "이 추천에는 랩타임 예상이 없습니다" : "-"}</div>`;
   const own = d.free != null ? d.free : drive;      // 셋업과 얽힌 코너는 운전 몫으로 치지 않는다
   const say = drive == null ? "" : own >= .1 && set != null && own >= 3 * (Math.abs(set) + (L ? L.sd : 0)) ? "지금은 운전에서 찾을 시간이 더 큽니다." : L && L.d < 0 && -L.d >= 2 * L.sd && -L.d >= Math.max(drive, .05) ? "셋업부터 바꿔 보세요." : "";
   el.innerHTML = `<section class="card bud"><h2>어디서 시간이 나오나 <span class="dim">깨끗한 ${d.n}랩(셋업 ${d.sets}개) · 최고 ${clock(d.best)} · 평소 ${clock(d.median)}</span></h2><div class="budr"><span>운전</span>${dr}</div><div class="budr"><span>셋업</span>${se}</div>${say ? `<p class="hint">${say}</p>` : ""}</section>`;
@@ -584,7 +595,7 @@ const raceCard = (K, a, v) => {
   const qd = two && !same && !K.qonly.length ? S.params.filter(p => val(q, p.k) !== val(r, p.k) && val(q, p.k) !== val(now, p.k)) : [];      // 퀄리 때 쓸 값이 차에도 추천 줄에도 없는 항목
   const qdiff = qd.length ? `<p class="note qdiff">퀄리 때만 다른 값: ${qd.map(p => `${esc(p.name)} ${val(q, p.k)} (레이스 ${val(r, p.k)})`).join(", ")}</p>` : "";
   const cond = [b.fuel && `연료 ${span(b.fuel)}kg`, b.by === "race" && b.age && `타이어 ${span(b.age.map(x => x + 1))}랩째`].filter(Boolean).join(", "), n = `${b.n}랩${cond ? `(${cond})` : ""}`;      // 타이어 나이는 새 타이어가 0이다
-  const more = (a.note || []).some(t => t.includes("레이스 주행도 함께 봤습니다")) ? "" : ` ${S.prefs.race ? "" : "설정 → 추천에 쓸 주행을 '레이스도'로 하고 "}레이스 연료로 3랩 달리면 더 정확해집니다.`;
+  const more = (a.note || []).some(t => t.includes("레이스 주행도 함께 봤습니다")) ? "" : ` ${S.prefs.race ? "" : "설정 → 추천에 쓸 주행을 '레이스도'로 하고 "}레이스 연료(연습은 15kg 넘게)로 3랩 달리면 더 정확해집니다.`;
   const base = K.parc && !alt && b.n ? `<p class="hint basis">${b.by === "quali" ? `레이스 기준은 퀄리 주행 ${n}으로 계산했습니다.${more}` : `레이스 주행 ${n}으로 계산했습니다.`}</p>` : "";
   const cell = (s, k) => `<td class="num">${val(s, k) === val(now, k) ? val(s, k) : `<b class="new">${val(s, k)}</b>`}</td>`;
   const copy = (t, h, s) => `<button class="link" data-label="${t}" data-copy="${esc([`${v.trackName} · ${v.carName} · ${h}`, ...S.params.map(p => `${p.name} ${val(s, p.k)}`)].join("\n"))}">${t}</button>`;
@@ -622,31 +633,32 @@ async function road() {
 }
 AFTER.push(road);
 
-// ---- 1.5 여정: 이 트랙에서 같은 차·용도로 달린 셋업을 처음 달린 순서대로. 점의 높이는 평균(위가 빠름), 가는 선의 끝은 최고 랩, 잇는 선은 견준 셋업, 색은 그 결과
-// 판정은 바꾸기 앞뒤의 랩끼리 견준 것이라(lapdiff) 점의 높이와 어긋날 수 있다(아래 숫자가 무엇인지 적어 둔다). 그래도 최고 랩을 높이로 쓰면 '나빠짐'이 맨 위에 올라가 그림과 말이 어긋난다
+// ---- 1.5 여정: 이 트랙에서 같은 차·용도로 달린 셋업을 처음 달린 순서대로. 잇는 선은 견준 셋업, 색은 그 결과
+// 점의 높이(high, 위가 빠름)는 엔진이 정한다(history): 견준 셋업의 높이에 잰 차이(verdict.dlap)를 더한 것이라, 잇는 선은 언제나 아래 숫자, 추천 카드의 숫자와 같은 쪽으로 간다
+// 차이를 이어 붙인 높이는 그 셋업으로 달린 랩타임이 아니다. 그래서 점 옆에 시간을 적는 것은 레이스뿐이다(거기서는 그 셋업의 평소 랩이다)
 // TRIP.at: 트랙·차·용도마다 눌러 둔 셋업(셋업이 늘거나 지금 셋업이 바뀌면 잊는다), key·rows: 추천 화면이 받아 둔 기록과 그 열쇠, wait: 받고 있는 열쇠, hist: 기록 화면에 그린 것(창 크기가 바뀌면 다시 그린다)
 const TRIP = {at: {}, key: "", wait: "", rows: [], hist: null};
 function journey(el, rows, cur, note = "", tap) {
-  const L = rows.filter(r => r.pace && r.best).sort((a, b) => a.first - b.first);
+  const L = rows.filter(r => r.high && r.best).sort((a, b) => a.first - b.first);
   if (L.length < 2) { el.innerHTML = ""; return; }      // 달린 셋업이 둘은 있어야 그린다
-  const race = L[0].purpose === "race", what = race ? "연료·타이어 몫을 뺀 평소 랩" : "빠른 두 랩 평균";
-  el.innerHTML = `<section class="card tripc"><h2>셋업 여정 <span class="dim">${note}위로 갈수록 빠름 · 점은 ${what}${race ? "" : ", 선 끝은 최고 랩"}</span></h2><div class="trip"></div></section>`;
+  const race = L[0].purpose === "race", what = "연료·타이어 마모 몫을 뺀 평소 랩";
+  el.innerHTML = `<section class="card tripc"><h2>셋업 여정 <span class="dim">${note}위로 갈수록 빠름${race ? ` · 점은 ${what}` : ""}</span></h2><div class="trip"></div></section>`;
   const box = el.querySelector(".trip"), fam = [L[0].track, L[0].car, L[0].purpose].join();
   const W0 = Math.max(240, box.clientWidth), gap = Math.max(60, Math.min(130, (W0 - 76) / (L.length - 1))), W = Math.max(W0, 76 + gap * (L.length - 1)), hw = Math.min(gap, 72), top = 12, ph = 56, H = top + ph + 62;
-  const lo = Math.min(...L.map(r => race ? r.pace : r.best)), hi = Math.max(...L.map(r => r.pace)), fast = Math.min(...L.map(r => r.pace));
-  const y = t => +(top + (hi > lo ? (t - lo) / (hi - lo) : .5) * ph).toFixed(1), x = i => +(38 + gap * i).toFixed(1), at = Object.fromEntries(L.map((r, i) => [r.num, i]));
+  const hi = Math.max(...L.map(r => r.high)), fast = Math.min(...L.map(r => r.high));
+  const y = t => +(top + (hi > fast ? (t - fast) / (hi - fast) : .5) * ph).toFixed(1), x = i => +(38 + gap * i).toFixed(1), at = Object.fromEntries(L.map((r, i) => [r.num, i]));
   const kc = r => { const w = r.verdict && word(r.verdict); return w === "좋아짐" ? "kg" : w === "나빠짐" ? "kb" : "k0"; };
   const T = TRIP.at[fam] || [], sel = T[1] === cur && T[2] === L.length && at[T[0]] != null ? T[0] : at[cur] != null ? cur : L[L.length - 1].num;
   box.innerHTML = `<div class="scroll"><svg${W > W0 ? "" : ' class="fit"'} viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="group" aria-label="셋업 여정">
-    ${L.map((r, i) => { const j = r.verdict ? at[r.verdict.ref] : null; return j != null && j !== i ? `<line class="je" x1="${x(j)}" y1="${y(L[j].pace)}" x2="${x(i)}" y2="${y(r.pace)}"/>` : ""; }).join("")}
-    ${L.map((r, i) => `<g class="jn ${kc(r)}" data-trip="${esc(r.num)}" tabindex="0" role="button" aria-pressed="false" aria-label="셋업 ${esc(r.num)}, ${what} ${clock(r.pace)}, 최고 ${clock(r.best)}"><rect class="hit" x="${x(i) - hw / 2 + 2}" y="1" width="${hw - 4}" height="${H - 2}" rx="8"/>${!race && y(r.pace) - y(r.best) >= 1 ? `<path class="wk" d="M${x(i)} ${y(r.pace)}V${y(r.best)}m-3.5 0h7"/>` : ""}${r.num === cur ? `<circle class="cur" cx="${x(i)}" cy="${y(r.pace)}" r="9.5"/>` : ""}<circle class="jd${r.n < 2 ? " jo" : ""}" cx="${x(i)}" cy="${y(r.pace)}" r="${r.n < 2 ? 4.5 : 5.5}"/>
-      <text class="tm${r.pace === fast ? " topt" : ""}" x="${x(i)}" y="${y(r.pace) + 21}" text-anchor="middle">${clock(r.pace)}</text><text class="sn" x="${x(i)}" y="${top + ph + 40}" text-anchor="middle">${esc(r.num)}</text><text x="${x(i)}" y="${top + ph + 55}" text-anchor="middle">${r.verdict && r.verdict.dlap != null ? sgn(r.verdict.dlap, 2) : r.n + "랩"}</text></g>`).join("")}</svg></div>
-    <p class="tripd"></p><p class="legend"><span><i class="pt kg"></i>좋아짐</span><span><i class="pt kb"></i>나빠짐</span><span><i class="pt k0"></i>비슷하거나 확실하지 않음</span><span>◯ 지금 셋업</span><span>아래 숫자는 바꾸기 앞뒤 랩을 견준 차이(초)</span>${L.some(r => r.n < 2) ? `<span><i class="pt ko"></i>한 랩뿐</span>` : ""}</p>`;
+    ${L.map((r, i) => { const j = r.verdict && r.verdict.dlap != null ? at[r.verdict.ref] : null; return j != null && j !== i ? `<line class="je" x1="${x(j)}" y1="${y(L[j].high)}" x2="${x(i)}" y2="${y(r.high)}"/>` : ""; }).join("")}
+    ${L.map((r, i) => `<g class="jn ${kc(r)}" data-trip="${esc(r.num)}" tabindex="0" role="button" aria-pressed="false" aria-label="셋업 ${esc(r.num)}, ${race ? `${what} ${clock(r.high)}, ` : ""}최고 ${clock(r.best)}"><rect class="hit" x="${x(i) - hw / 2 + 2}" y="1" width="${hw - 4}" height="${H - 2}" rx="8"/>${r.num === cur ? `<circle class="cur" cx="${x(i)}" cy="${y(r.high)}" r="9.5"/>` : ""}<circle class="jd${r.n < 2 ? " jo" : ""}" cx="${x(i)}" cy="${y(r.high)}" r="${r.n < 2 ? 4.5 : 5.5}"/>
+      ${race ? `<text class="tm${r.high === fast ? " topt" : ""}" x="${x(i)}" y="${y(r.high) + 21}" text-anchor="middle">${clock(r.high)}</text>` : ""}<text class="sn" x="${x(i)}" y="${top + ph + 40}" text-anchor="middle">${esc(r.num)}</text><text x="${x(i)}" y="${top + ph + 55}" text-anchor="middle">${r.verdict && r.verdict.dlap != null ? sgn(r.verdict.dlap, 2) : r.n + "랩"}</text></g>`).join("")}</svg></div>
+    <p class="tripd"></p><p class="legend"><span><i class="pt kg"></i>좋아짐</span><span><i class="pt kb"></i>나빠짐</span><span><i class="pt k0"></i>비슷하거나 확실하지 않음</span><span>◯ 지금 셋업</span><span>아래 숫자는 선으로 이은 앞 셋업과 견준 차이(초)</span>${L.some(r => r.n < 2) ? `<span><i class="pt ko"></i>한 랩뿐</span>` : ""}</p>`;
   const show = (n, keep) => {      // keep: 직접 누른 것. 다시 그려도 그 셋업을 보여 주고, 기록 화면에서는 그 카드로 간다
     const r = L[at[n]], v = r.verdict, s = Math.max(0, ...(r.sym || []).filter(q => ["out_slow", "out_mid", "out_fast", "in_rear"].includes(q.k)).map(q => q.sev));      // 뒤 흐름: 탈출 셋과 진입 가운데 가장 큰 것
     if (keep) TRIP.at[fam] = [n, cur, L.length];
     for (const g of box.querySelectorAll(".jn")) g.setAttribute("aria-pressed", g.dataset.trip === n);
-    box.querySelector(".tripd").innerHTML = `<b>셋업 ${esc(r.num)}</b> ${what} ${clock(r.pace)} · 최고${race ? "(달린 그대로)" : ""} ${clock(r.best)} · 깨끗한 랩 ${r.n}개 · 뒤 흐름 ${r.sym ? s > 0 ? lv(s)[0] : "없음" : "-"}<br>${v ? `셋업 ${esc(v.ref)}에서 ${v.changes.length > 3 ? `${v.changes.length}개 항목을 바꿈` : chg(v.changes)} <span class="to">→ <span class="badge ${v.state}">${word(v)}${v.dlap != null ? ` ${sgn(v.dlap)}초` : ""}</span></span>${!v.apart && Math.min(...v.n) < 2 ? ` <span class="dim">한 랩만 달린 쪽이 있어 덜 정확합니다.</span>` : ""}` : "첫 셋업"}`;
+    box.querySelector(".tripd").innerHTML = `<b>셋업 ${esc(r.num)}</b> ${race ? `${what} ${clock(r.high)} · 최고(달린 그대로)` : "최고"} ${clock(r.best)} · 깨끗한 랩 ${r.n}개 · 뒤 흐름 ${r.sym ? s > 0 ? lv(s)[0] : "없음" : "-"}<br>${v ? `셋업 ${esc(v.ref)}에서 ${v.changes.length > 3 ? `${v.changes.length}개 항목을 바꿈` : chg(v.changes)} <span class="to">→ <span class="badge ${v.state}">${word(v)}${v.dlap != null ? ` ${sgn(v.dlap)}초` : ""}</span></span>${!v.apart && Math.min(...v.n) < 2 ? ` <span class="dim">한 랩만 달린 쪽이 있어 덜 정확합니다.</span>` : ""}` : "첫 셋업"}`;
     if (keep && tap) tap(n);
   };
   for (const g of box.querySelectorAll(".jn")) { g.onclick = () => show(g.dataset.trip, true); g.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); show(g.dataset.trip, true); } }; }
@@ -721,8 +733,8 @@ function lineView(a, b, one, st, n, W, lat) {
     <p class="legend"><span>${key("--s1")}볼 랩</span><span>${key("--s2")}비교할 랩</span><span>■ 브레이크 시작</span><span>● 가장 느린 곳</span><span>▲ 풀스로틀</span></p>
     <p class="hint">좌우 차이는 3배로 키워 그렸습니다. 0.5m까지는 오차입니다.<br>트랙 가장자리(흰 선)는 게임 신호에 없어 그리지 못합니다.</p>`;
 }
-// 추천 화면의 코너 상자 아래: 마지막 랩을 최고 랩과 견준 그래프로 간다(그 코너만 크게)
-const lineLink = n => (S.laps || []).some(l => l.clean) ? `<p class="meta"><button class="link" data-lap="${S.laps[0].id}" data-zoom="${esc(n)}">이 코너 그래프 보기</button></p>` : "";
+// 추천 화면의 코너 상자 아래: 마지막 깨끗한 랩을 최고 랩과 견준 그래프로 간다(그 코너만 크게)
+const lineLink = n => (S.laps || []).some(l => l.clean) ? `<p class="meta"><button class="link" data-lap="${S.laps.find(l => l.clean).id}" data-zoom="${esc(n)}">이 코너 그래프 보기</button></p>` : "";
 // 손가락으로 누른 그래프의 숫자는 손을 떼도 남긴다. 그래프 밖을 누르거나 화면을 밀면 지운다
 let lineSeek = false;      // 코너를 골라서 넘어왔다: 그래프가 그려지면 그 자리로 내린다
 const lineTipOff = () => { $("#tip").hidden = true; const x = $("#xh"); if (x) x.setAttribute("visibility", "hidden"); };
